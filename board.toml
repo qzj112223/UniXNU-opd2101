@@ -81,8 +81,10 @@ pagesize = 4096
 
 [payload]
 volume = "OPD2101"
-# Keep well inside the measured 160 MiB boot partition; j716f uses 80 MiB.
-size_mib = 80
+# Stage 1 minimal kernel uses ~18.3 MiB; keep payload compact at 32 MiB to lower
+# ABL ramdisk allocation/copy risk and flash time. Restore to 80 MiB when adding
+# prelinked kexts and trust caches.
+size_mib = 32
 loader = "firmware"
 title = "OPD2101 iPadOS 17 bring-up"
 timeout = 3
@@ -100,6 +102,18 @@ unique_chip_id = "required"
 # Format 2 reads PSCI from the hardware DTS and ignores Format 1 options such
 # as ipad_identity; kept for parity with the Format 2 example/j716f config.
 psci_method = "smc"
+# 4 GiB contiguous inside uefi-opd2101 High RAM 1 (0x100000000..0x280000000, 6 GiB),
+# leaving 2 GiB headroom for DarwinBoot 2 MiB alignment and temporary loader allocations.
+owned_memory_size = 0x100000000
+
+[adt.defaults.u32]
+sleep-disabled = 1
+# No Apple PMGR or SEP: report a virtual platform so AMFI does not wait for ApplePMGRNub.
+vmm-present = 1
+
+[adt.chosen.u32]
+# SM8250 has no Apple CTRR hardware.
+kernel-ctrr-to-be-enabled = 0
 
 [userdata]
 # Measured OPD2101 LUN 0 (sda) GPT entry 11 "userdata" on this 256 GB unit:
