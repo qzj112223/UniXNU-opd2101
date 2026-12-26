@@ -102,9 +102,9 @@ unique_chip_id = "required"
 # Format 2 reads PSCI from the hardware DTS and ignores Format 1 options such
 # as ipad_identity; kept for parity with the Format 2 example/j716f config.
 psci_method = "smc"
-# 4 GiB contiguous inside uefi-opd2101 High RAM 1 (0x100000000..0x280000000, 6 GiB),
-# leaving 2 GiB headroom for DarwinBoot 2 MiB alignment and temporary loader allocations.
-owned_memory_size = 0x100000000
+# Stage 1 verified: keep kernel in High RAM 0 (0xD0000000..0xFFC00000, < 4 GiB),
+# matching j716f. Confirmed to reach PE_create_console() on hardware.
+owned_memory_size = 0x20000000
 
 [adt.defaults.u32]
 sleep-disabled = 1
