@@ -22,7 +22,9 @@ def main() -> int:
     if '-DNATIVE_UFS_PROBE_ONLY=1' not in args:
         # Insert after compiler executable.
         args.insert(1, '-DNATIVE_UFS_PROBE_ONLY=1')
-    cwd = (record.get('cwd') or record.get('directory') or str(ROOT)) if isinstance(record, dict) else str(ROOT)
+    cwd = (record.get('cwd') or record.get('directory')) if isinstance(record, dict) else None
+    if not cwd:
+        cwd = str(ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT')
     subprocess.run(args, cwd=cwd, check=True)
     if ARCHIVE.exists():
         ARCHIVE.unlink()
