@@ -62,19 +62,22 @@ packages = [
 DEVICE_MODEL = "opd2101"
 ENABLE_SECUREBOOT = 0
 
-# [bootimg.image] and [bootimg.dtb_node] are intentionally omitted:
-# - Stock boot.img is 167,772,160 bytes (160 MiB), Android header v2, pagesize
-#   4096, with parsed stock offsets kernel 0x8000 / ramdisk 0x1000000 /
-#   tags 0x100 / dtb 0x1f00000. These stock values are recorded evidence, but
-#   the exact UniXNU boot image contract accepted by OPPO ABL still requires a
-#   `fastboot boot` verification before pinning [bootimg.image].
-# - A future uefi-opd2101 DTB supplies the bootloader-visible splash and
-#   reserved-memory map. The live hardware FDT is not yet that firmware DTB.
-
 [bootimg]
 # Measured stock boot partition sde11 (GPT): LBA 79366..120325, 40,960 x 4096 B.
 # OPD2101 is non-A/B; there is no boot_a/boot_b suffix.
 max_image_bytes = 167772160
+
+[bootimg.image]
+# Hardware-verified against OPPO ABL via TWRP fastbootd (flash boot):
+# boot-opd2101-stage1-v2-gz.img (gzip(BootShim+FD) + separate dtb_36.dtb)
+# booted cleanly to the UniXNU built-in menu on the inherited 1600x2560 GOP.
+header_version = 2
+base = 0
+kernel_offset = 0x8000
+ramdisk_offset = 0x1000000
+tags_offset = 0x100
+dtb_offset = 0x1f00000
+pagesize = 4096
 
 [payload]
 volume = "OPD2101"

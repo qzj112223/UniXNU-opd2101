@@ -83,6 +83,7 @@ procedure = [
 findings = [
   "A local companion uefi-opd2101 skeleton (Platforms/OPPO/opd2101Pkg) now exists with MemoryMapLib, inherited 0x9C000000 GOP, read-only SPMI v5 keys and minimal BDS; it is not yet published, compiled or booted.",
   "Live firmware inventory found A650 GPU/ZAP files under /vendor/firmware, QCA6390 BDF/firmware under /vendor/firmware_mnt/image/qca6390, NT36523 BOE files under /odm/firmware/tp/21027, and charging/audio files under /odm/firmware; hashes are recorded in proprietary-files.txt.",
+  "Stage 1 boot-opd2101-stage1-v2-gz.img (header v2 + gzip(BootShim+FD) + separate dtb_36.dtb) booted cleanly on hardware to the UniXNU built-in menu via TWRP fastbootd (bootloader fastboot is unavailable on this unit; fastbootd rejects fastboot boot). Stock 160 MiB boot backup and 9008 recovery rollback are verified.",
   "A future UEFI DTB must supply the bootloader-visible splash and reserved-memory view; the live hardware FDT is measurement input, not the firmware DTB.",
 ]
 completion = [
@@ -252,6 +253,7 @@ findings = [
   "The panel is 3-lane C-PHY, not D-PHY; following a D-PHY initialization path would target the wrong PHY and could drop Incell TDDI firmware.",
   "Live cmdline resolves the BOE timing ambiguity: the selected node is the non-jw qcom,mdss_dsi_nt36523w_boe_b6_oslo_2560_1600_video; runtime reports 1600x2560 at 120/60 Hz and density 330.",
   "Pixelworks iris5 (I2C 0x26) is a generic OPPO DTBO residue: it appears as 4-0026 with no driver bound and is not an OPD2101 display bridge dependency.",
+  "Hardware Stage 1 test confirmed Opd2101InheritedFbDxe inherits the ABL cont_splash 1600x2560 BGRX32 GOP cleanly with legible UniXNU menu output and no panel/TDDI reset, flicker or corruption.",
 ]
 completion = [
   "UEFI shows a stable framebuffer, XNU presents a correct 1600x2560 desktop and backlight brightness changes work.",
@@ -296,6 +298,7 @@ findings = [
   "DTBO fixups bind touch fragments to qupv3_se14_spi (/soc/880000.spi), and live SPI enumeration confirms spi0.0 is bound to novatek,nf_nt36523.",
   "Live input ranges match DTBO: touch 1600x2560 with 10 slots and pen 3200x5120 with pressure up to 4095.",
   "NOFLASH Host-Download + Incell TDDI means touch SRAM firmware is coupled to panel reset/TP-CS; project 21027 contains OPPO NT36523 BOE and Samsung S6SY792 firmware variants, so only BOE firmware matches the live selected panel.",
+  "Live getevent proved physical VolUp emits on /dev/input/event0 (qpnp_pon, PM8150 PON_RT_STS 0x0810 bit 1 RESIN_N, active-high) and VolDown emits on /dev/input/event4 (gpio-keys, PM8150 GPIO6 RT_STS 0xC510 bit 0, active-low). GPIO7 read 0x00 in UEFI and blocked arming; Opd2101KeysDxe is now updated to read PON+GPIO6 only (strictly read-only observer).",
 ]
 completion = [
   "Finger contacts map onto 1600x2560 with stable IDs, release events and pen coordinates are delivered as HID input.",
