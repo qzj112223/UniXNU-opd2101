@@ -1,0 +1,22 @@
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1085,6 +1085,19 @@
+ 				native_owner_root_checkpoint(autherr, owner, device);
+ 			}
+ #endif
++#if !(defined(XNU_OWNER_ROOT_TRUST) && XNU_OWNER_ROOT_TRUST)
++			if (autherr && !owner_authorized) {
++				extern int native_verified_block_root_authorized(dev_t);
++				mount_t root_mount = vnode_mount(rootvnode);
++				vnode_t device_vnode = vfs_devvp(root_mount);
++				dev_t device = device_vnode ? vnode_specrdev(device_vnode) : NODEV;
++				int readonly = (vfs_flags(root_mount) & MNT_RDONLY) != 0;
++				if (readonly && device_vnode && native_verified_block_root_authorized(device)) {
++					owner_authorized = 1;
++				}
++				if (device_vnode) vnode_put(device_vnode);
++			}
++#endif
+ 			if (autherr && !owner_authorized) {
+ 				panic("rootvp not authenticated after mounting");
+ 			}

@@ -1,3 +1,4 @@
 # Board XNU patches, one repository-relative path per line in apply order.
 opd2101-armcpu-weak-hooks.patch
 opd2101-verbose-text-console.patch
+opd2101-owner-root-trust.patch
