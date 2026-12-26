@@ -81,10 +81,10 @@ pagesize = 4096
 
 [payload]
 volume = "OPD2101"
-# Stage 1 minimal kernel uses ~18.3 MiB; keep payload compact at 32 MiB to lower
-# ABL ramdisk allocation/copy risk and flash time. Restore to 80 MiB when adding
-# prelinked kexts and trust caches.
-size_mib = 32
+# EDK II EnhancedFatDxe requires FAT32 volumes to have MaxCluster >= 65525;
+# a 32 MiB mformat -F image has only 64,496 clusters and fails with
+# EFI_VOLUME_CORRUPTED (FS=0). Use 40 MiB for Stage 1 (grow to 80 MiB later).
+size_mib = 40
 loader = "firmware"
 title = "OPD2101 iPadOS 17 bring-up"
 timeout = 3
