@@ -87,9 +87,17 @@ size_mib = 80
 loader = "firmware"
 title = "OPD2101 iPadOS 17 bring-up"
 timeout = 3
-# Minimal diagnostics for the first serial/video bring-up; kt_fixed_zones=120
-# avoids the kalloc.c:1779 assertion (n_zones_sig + n_zones_type + 1 <= 32).
-kernel_args = ["-v", "serial=3", "kt_fixed_zones=120"]
+# Minimal diagnostics for the first prelinked bring-up; kt_fixed_zones=120
+# avoids the kalloc.c:1779 assertion, and the remaining flags suppress
+# DEVELOPMENT debug-timing false panics during early IOKit/bsd_init (cf. j716f).
+kernel_args = [
+  "-v",
+  "serial=3",
+  "kt_fixed_zones=120",
+  "use_contiguous_hint=0",
+  "sched_preemption_disable_debug_mode=0",
+  "interrupt-masked-debug-mode=0",
+]
 
 [payload.adt]
 # Format 2 uses this field for the Apple platform /chosen/chip-id derived from
