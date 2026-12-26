@@ -141,11 +141,11 @@ vmm-present = 1
 kernel-ctrr-to-be-enabled = 0
 
 [userdata]
-# Measured OPD2101 LUN 0 (sda) GPT entry 11 "userdata" on this 256 GB unit:
-# LBA 2683400..62153722, 59,470,323 sectors x 4096 B = 243,590,443,008 B.
-# Recorded only; no storage driver is selected in Stage 1 and nothing is flashed.
-first_lba = 2683400
-last_lba = 62153722
+# Dual-system GPT on OPD2101 LUN 0 (sda), 2026-12-27:
+# - sda11 "userdata" (Android): LBA 2683400..45376255 (162.860 GiB)
+# - sda12 "unixnu"   (iPadOS):  LBA 45376256..62153471 (64.000 GiB)
+first_lba = 45376256
+last_lba = 62153471
 lba_bytes = 4096
 
 [package]
