@@ -64,7 +64,7 @@ fastboot getvar all     # 只读
 - 使用最小 Stage 1 defconfig：`ArmDTPlatform`、`ArmCpu`、`SoftwareAES`、`XnuPrelink`、`DarwinBoot`。
 - 先 CPU0 + GICv3 + generic timer + PSCI，确认 `arm_init`、`PE_init_iokit`、`machine_lockdown`、BSD 初始化。
 - 默认 `serial=3` 与 panic/帧缓冲输出；是否启用 panic screen 取决于 GOP 路径稳定。
-- 验证 ADT `/chosen/chip-id = 0x164`、`unique-chip-id`、`dram-base/size` 与 memory-map；不要用 Apple ApChipID `0x8011` 覆盖 Qualcomm chip-id（`[ipsw]` 中的 0x8011 另属 IPSW 身份）。
+- 验证 ADT `/chosen/chip-id = 0x8011`（来自 `ipados-17.7.11-21H461` profile，`32785`）、`unique-chip-id`、`dram-base/size` 与 memory-map；`0x164` 仅用于硬件 DTS 的 Qualcomm `qcom,msm-id`，不要写入 `/chosen/chip-id`。
 
 退出条件：进入 XNU、稳定打印日志、无早期 panic，能回退 Fastboot。
 
@@ -125,7 +125,7 @@ fastboot getvar all     # 只读
 - **不可见黑屏**：先保留串口/CDC 日志与每次可回 Fastboot 的按键组合；阶段 1/2 不在无回退手段时持续刷写。
 - **面板/触控耦合**：面板是 3-lane C-PHY Incell TDDI，NT36523 为 NOFLASH Host-Download；Stage 1 必须继承 ABL `cont_splash` GOP，避免因盲目复位 C-PHY/DSI 面板导致触控 SRAM 固件丢失。
 - **内存覆盖**：OPD reserved-memory 多且重叠；`cont_splash` 关系到 GOP，`removed_region` 与 XBL/UEFI log 不能随意重用。以并集计算并做启动前一致性检查。
-- **错误身份参数**：`[payload.adt].chip_id` 与 `[ipsw].chip_id` 语义不同，前者为 Qualcomm mso id `0x164`，后者为 Apple iPad7,1 ApChipID `0x8011`。
+- **错误身份参数**：`[payload.adt].chip_id` 对应 `/chosen/chip-id`（Apple profile `iPad7,1` 的 `0x8011`）；`0x164` 只是硬件 DTS 的 Qualcomm `qcom,msm-id`。
 - **固件来源**：只从本机官方包提取并记录 SHA-256；禁止把另一机型的 BDF/触控 FW/充电配置当成本机。
 - **刷写风险**：BL 解锁不等于任意镜像都能启动；ABL 校验/槽位、AVB、userdata 与恢复包均需先准备。
 

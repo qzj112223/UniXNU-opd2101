@@ -37,17 +37,18 @@ source = "device:dts/opd2101.dts"
 include_dirs = ["soc:dts"]
 
 [firmware]
-# Planned companion repository: no uefi-opd2101 package exists yet.
-# Paths follow the UniXNU/Mu-Silicium firmware layout and are not a claim
-# that the firmware can currently be built.
+# Local companion skeleton exists at ../uefi-opd2101 (not yet built or pushed).
+# Paths follow the UniXNU/Mu-Silicium firmware layout.
 config = "opd2101"
 dsc = "Platforms/OPPO/opd2101Pkg/opd2101.dsc"
 fd = "Build/opd2101Pkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
 submodules = ["Common/Mu", "Common/Mu_OEM_Sample"]
-# Required on the SM8250 path to mask unhandled GIC interrupts (IPCC INTID 0x105).
-patches = ["Resources/MuPatches/Gic-Spurious.patch"]
+# Actual MuPatches copied into uefi-opd2101/Resources/MuPatches/ match the Kona
+# SM8250 baseline (AsmMacroLib, Auth-Service, Boot-Manager, Timer, Usb-Bus).
+patches = []
 packages = [
   "{uefi}",
+  "{uefi}/Platforms/OPPO",
   "{tree}/package",
   "{tree}/drivers/DarwinBoot",
   "{edk2}",
@@ -59,7 +60,7 @@ packages = [
 
 [firmware.defines]
 DEVICE_MODEL = "opd2101"
-ENABLE_SECUREBOOT = "0"
+ENABLE_SECUREBOOT = 0
 
 # [bootimg.image] and [bootimg.dtb_node] are intentionally omitted:
 # - Stock boot.img is 167,772,160 bytes (160 MiB), Android header v2, pagesize

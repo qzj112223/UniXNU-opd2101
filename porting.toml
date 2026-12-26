@@ -81,8 +81,7 @@ procedure = [
   "Preserve stock bootloader rollback and test with fastboot boot only; do not flash until verified.",
 ]
 findings = [
-  "No uefi-opd2101 firmware exists, so package.sh and the checked-in package workflow cannot produce a bootable image yet; the workflow OWNER/uefi-opd2101 reference is an explicit placeholder to replace after publishing the firmware repository.",
-  "The stock boot image is 167,772,160 bytes with AVB footer; live GPT confirms boot is sde11 with 40,960 x 4096 B and no A/B suffix; UniXNU boot image verification on OPPO ABL remains untested.",
+  "A local companion uefi-opd2101 skeleton (Platforms/OPPO/opd2101Pkg) now exists with MemoryMapLib, inherited 0x9C000000 GOP, read-only SPMI v5 keys and minimal BDS; it is not yet published, compiled or booted.",
   "Live firmware inventory found A650 GPU/ZAP files under /vendor/firmware, QCA6390 BDF/firmware under /vendor/firmware_mnt/image/qca6390, NT36523 BOE files under /odm/firmware/tp/21027, and charging/audio files under /odm/firmware; hashes are recorded in proprietary-files.txt.",
   "A future UEFI DTB must supply the bootloader-visible splash and reserved-memory view; the live hardware FDT is measurement input, not the firmware DTB.",
 ]
@@ -165,6 +164,7 @@ findings = [
   "cont_splash_region@9c000000 (35 MiB) contains disp_rdump_region@9c000000 (8 MiB); dfps_data_region@9e300000 (1 MiB) follows, so their union is 0x9c000000..0x9e400000 (36 MiB).",
   "Live /proc/iomem nested reserved union includes runtime kernel code/initrd/allocator ranges (for example 0xa0080000..0xa52cc000 and 0xea000000..0xffc00000) that must NOT be copied as permanent hardware carveouts into UEFI.",
   "kboot_uboot_logmem@9fe00000 (2 MiB, xbluefi-offset=0x1f7000) and ramoops@b0000000 (4 MiB) must be preserved; ramoops is 4 MiB, much larger than j716f 512 KiB.",
+  "A local uefi-opd2101 MemoryMapLib skeleton (55 regions, shifted SEC/Stack to 0x9FD00000..0x9FE00000, guarding 0xBBB00000..0xC0000000 and 0xFFC00000..0xFFC20000) passes host-side static overlap verification against dts/opd2101.dts; no UEFI build or runtime map exists yet.",
 ]
 completion = [
   "The UEFI and ADT memory windows match the measured 8 GB device, all reserved ranges are excluded exactly once, and DRAM/DMA owners receive documented regions.",
