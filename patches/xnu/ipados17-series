@@ -1,0 +1,6 @@
+# iPadOS 17.7.11 / 21H461 selection for OPD2101 (aligned with UniXNU-j716f).
+# Keep both required upstream XnuPrelink patches in their original order.
+# zzz-boot-progress.patch assumes sheng_pmgr_run in bsd_init.c and embeds a
+# sheng (SM8550) watchdog policy; CONFIG_XNU_BOOT_PROGRESS is not enabled here.
+component:XnuPrelink/patches/xnu-10063.141.1-security-init.patch
+component:XnuPrelink/patches/xnu-10063.141.1-sparse-index.patch
