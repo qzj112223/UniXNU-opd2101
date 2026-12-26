@@ -1,0 +1,34 @@
+# 固件输入清单（只记录来源、SHA-256 与消费者；不提交任何厂商/Apple 二进制）
+#
+# 格式建议：
+#   <relative-path> | <source> | <sha256> | <consumer>
+#
+# 当前未建立 .cache/firmware；以下为已分析证据与待提取清单。
+
+# ---------------------------------------------------------------------------
+# 已分析的官方包（仅用于静态取证，不代表已纳入镜像）
+# ---------------------------------------------------------------------------
+
+# boot.img | D:\mCloudDownload\14.1801\boot.img | c465d140e69d1ef5b0010168c41fbfd11a08037bb5a29f013a0175b660a64253 | analysis-only (Android header v2, page 4096, kernel Image + ramdisk + 55 FDTs)
+# dtbo.img | D:\mCloudDownload\14.1801\firmware-update\dtbo.img | bc02420d69f070c32689bd30855aae402479ef5b3bd8f0d9d6cea2a326fa4e63 | analysis-only (37 overlays; entry 31 is OP5223)
+
+# ---------------------------------------------------------------------------
+# 待从官方包/实机提取并填入真实 SHA-256
+# ---------------------------------------------------------------------------
+
+# TODO(opd2101): QCA6390 Wi-Fi/BT 固件与板级 BDF/校准数据（由 cnss/ath11k 与蓝牙消费者使用）
+#   - 期望在官方 vendor/firmware_mnt/image 或 vendor 分区确认实际文件名；
+#   - 不凭其他 SM8250 机型猜测 OPPO BDF 文件名或 hash。
+#
+# TODO(opd2101): Adreno 650 固件与 GMU 固件（a650 系列；由 UEFI/GPU 驱动加载）
+#   - 文件名、加载阶段和哈希须由官方包 / 实机核验。
+#
+# TODO(opd2101): Novatek NT36523 触控固件与配置
+#   - dtbo#31 fragment58 含 firmware-data 数组；还需确认运行时的实际固件文件名/版本与 SPI 控制器。
+#
+# TODO(opd2101): OPPO KTZ8866 背光、TFA98xx 音频和 PMIC/充电初始化数据
+#   - 优先从 OPPO 官方开源内核/内核二进制提取参数；确认哪些是固件、哪些是驱动常量。
+#
+# TODO(opd2101): UFS / ADSP / SLPI / CDSP 等平台镜像（仅当对应阶段实现后）
+#   - 从本机官方包对应分区提取并逐个记录 SHA-256。
+

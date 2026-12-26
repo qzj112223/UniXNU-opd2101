@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+/dts-v1/;
+/include/ "sm8250.dtsi"
+
+/*
+ * OPPO Pad 1 (OPD2101 / OP5223), SM8250-AC, iPadOS 17.7.11 bring-up.
+ *
+ * Shared SM8250 resources come from the SoC feed pinned in feeds.toml:
+ *   soc:dts/sm8250.dtsi
+ *
+ * Board facts come from the official ColorOS 14 / Android 14 OPD2101
+ * 14.0.0.1801(CN01) package (build string OPD2101_11.H_3110_202503171646):
+ *   boot.img concatenated FDT #36 -> kona v2.1, msm-id <0x164 0x20001>
+ *   dtbo.img entry #31 -> qcom,board-id <0x10008 0>, oplus,dtsi_no <0x5223>
+ *
+ * Static hardware summary (full provenance in docs/hardware-baseline.md):
+ *   CPU: 4x Cortex-A55 + 3x Cortex-A77 + 1x Cortex-A77 prime; PSCI smc;
+ *        19.2 MHz timebase; GICv3 0x17a00000 / 0x17a60000.
+ *   Memory: this exact unit is 8 GB + 256 GB (user-confirmed). The stock
+ *        kona /memory node is replaced at boot and the Android package does
+ *        not publish the live bank split. One 8 GiB range is recorded below
+ *        as the nominal ADT range; exact multi-bank gaps and usable windows
+ *        still require a live /proc/iomem or firmware memory-map capture.
+ *   UFS: ufshc@1d84000 (0x3000), UFS PHY 0x1d87000 (0xe00), ICE
+ *        0x1d90000 (0x8000), IRQ 0x109 (GIC SPI 265), 2 lanes.
+ *   Display: BOE NT36523W dual-DSI video panel, 3-lane C-PHY
+ *        (qcom,panel-cphy-mode; lanes 0/1/2), 1600x2560, 60/120 Hz,
+ *        24 bpp; reset TLMM 75, TE TLMM 66, TP-CS TLMM 43;
+ *        external single KTZ8866 backlight on qupv3_se5_i2c (0x994000)
+ *        at I2C 0x11, hw-en TLMM 62, brightness range 10..2047,
+ *        default 1600. Stock cont_splash_region is at 0x9c000000
+ *        (0x2300000).
+ *   Touch: Novatek NT36523 on qupv3_se14_spi (/soc/spi@880000),
+ *        9.6 MHz, 32x50 TX/RX, IRQ TLMM 39, 1600x2560 coords
+ *        (pen 4x6, 3200x5120). NOFLASH Host-Download + Incell TDDI:
+ *        the touch firmware lives in SRAM and is coupled to panel
+ *        reset/power, so do not reset the panel casually.
+ *   GPU: Adreno 650 0x3d00000, GMU 0x3d6a000, GPU SMMU 0x3da0000.
+ *   Wireless: QCA6390 CNSS/Bluetooth, wlan-en TLMM 20, bt reset TLMM 21,
+ *        sw-ctrl TLMM 124, PCIe perst TLMM 79 / wake TLMM 81; BT on
+ *        qupv3_se6_4uart (/soc/qcom,qup_uart@998000).
+ *   Audio: 4x NXP TFA98xx at I2C 0x35/0x34/0x37/0x36 on i2c2
+ *        (/soc/i2c@990000) with OPPO-private machine routing; not the
+ *        CS35L41 path used by Lenovo j716f.
+ *   Power: PM8150/PM8150B/PM8150L/PM8009; SMB5 charger, SC8547 charge
+ *        pump on qupv3_se13_i2c (/soc/i2c@a94000), 8360 mAh battery.
+ *   Pixelworks Iris5 at I2C 0x26 is a generic OPPO DTBO node not referenced
+ *        by the OPD2101 panel; do not target it as an OPD2101 display bridge.
+ *
+ * The /reserved-memory ranges below are an inventory transcribed from the
+ * opened stock base DTB #36. They are NOT yet a validated UniXNU UEFI
+ * memory map. In particular cont_splash_region@9c000000 and
+ * disp_rdump_region@9c000000 overlap; firmware must subtract their union.
+ */
+
+/ {
+    model = "OPPO Pad (OPD2101 / OP5223)";
+    compatible = "oppo,opd2101", "qcom,kona", "qcom,sm8250";
+
+    /*
+     * Single contiguous nominal range because UniXNU's ADT generator accepts
+     * exactly one enabled /memory range. The physical SM8250 memory map has
+     * reserved holes, which must be carried separately by UEFI/DarwinBoot.
+     * TODO(opd2101): measure /proc/iomem and /sys/firmware/fdt on this exact
+     * 8 GB SKU before finalizing owned RAM windows or flashing any image.
+     */
+    memory@80000000 {
+        device_type = "memory";
+        reg = <0x0 0x80000000 0x2 0x00000000>;
+    };
+
+    reserved-memory {
+        #address-cells = <2>;
+        #size-cells = <2>;
+        ranges;
+
+        hyp_region@80000000 {
+            reg = <0x0 0x80000000 0x0 0x00600000>;
+            no-map;
+        };
+        xbl_aop_region@80700000 {
+            reg = <0x0 0x80700000 0x0 0x00160000>;
+            no-map;
+        };
+        reserved-memory@80860000 {
+            reg = <0x0 0x80860000 0x0 0x00020000>;
+            compatible = "qcom,cmd-db";
+            no-map;
+        };
+        res_xbl_uefi_log_region@80880000 {
+            reg = <0x0 0x80880000 0x0 0x00014000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        smem_region@80900000 {
+            reg = <0x0 0x80900000 0x0 0x00200000>;
+            no-map;
+        };
+        removed_region@80b00000 {
+            reg = <0x0 0x80b00000 0x0 0x0cd00000>;
+            no-map;
+        };
+        pil_camera_region@8dc00000 {
+            reg = <0x0 0x8dc00000 0x0 0x00500000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_wlan_fw_region@8e100000 {
+            reg = <0x0 0x8e100000 0x0 0x00100000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_ipa_fw_region@8e200000 {
+            reg = <0x0 0x8e200000 0x0 0x00010000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_ipa_gsi_region@8e210000 {
+            reg = <0x0 0x8e210000 0x0 0x0000a000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_gpu_region@8e21a000 {
+            reg = <0x0 0x8e21a000 0x0 0x00002000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_npu_region@8e300000 {
+            reg = <0x0 0x8e300000 0x0 0x00500000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_video_region@8e800000 {
+            reg = <0x0 0x8e800000 0x0 0x00500000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_cvp_region@8ed00000 {
+            reg = <0x0 0x8ed00000 0x0 0x00500000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_cdsp_region@8f200000 {
+            reg = <0x0 0x8f200000 0x0 0x01400000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_slpi_region@90600000 {
+            reg = <0x0 0x90600000 0x0 0x01500000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_adsp_region@91b00000 {
+            reg = <0x0 0x91b00000 0x0 0x02500000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        pil_spss_region@94000000 {
+            reg = <0x0 0x94000000 0x0 0x00100000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        cdsp_secure_heap@94100000 {
+            reg = <0x0 0x94100000 0x0 0x04600000>;
+            compatible = "removed-dma-pool";
+            no-map;
+        };
+        cont_splash_region@9c000000 {
+            reg = <0x0 0x9c000000 0x0 0x02300000>;
+            label = "cont_splash_region";
+        };
+        disp_rdump_region@9c000000 {
+            reg = <0x0 0x9c000000 0x0 0x00800000>;
+            label = "disp_rdump_region";
+        };
+        dfps_data_region@9e300000 {
+            reg = <0x0 0x9e300000 0x0 0x00100000>;
+            label = "dfps_data_region";
+        };
+        kboot_uboot_logmem@9fe00000 {
+            reg = <0x0 0x9fe00000 0x0 0x00200000>;
+            compatible = "oplus,xbl_uefi_kbootlog";
+            xbluefi-offset = <0x1f7000>;
+            no-map;
+        };
+        ramoops@b0000000 {
+            reg = <0x0 0xb0000000 0x0 0x00400000>;
+            compatible = "ramoops";
+            record-size = <0x40000>;
+            console-size = <0x40000>;
+            ftrace-size = <0x40000>;
+            pmsg-size = <0x200000>;
+            ecc-size = <0>;
+        };
+    };
+};
+

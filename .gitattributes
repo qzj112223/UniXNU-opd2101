@@ -1,0 +1,10 @@
+* text=auto eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.patch text eol=lf
+*.toml text eol=lf
+*.md text eol=lf
+*.dts text eol=lf
+*.config text eol=lf
+scripts/package.sh text eol=lf
+

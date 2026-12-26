@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "device": "OPD2101",
+  "project": "OP5223",
+  "package": {
+    "path_on_analysis_host": "D:\\mCloudDownload\\14.1801",
+    "kind": "official ColorOS 14 / Android 14 OTA",
+    "version": "OPD2101_14.0.0.1801(CN01)",
+    "build": "OPD2101_11.H_3110_202503171646",
+    "pre_device": "OP5223",
+    "oplus_project_numbers": "21027",
+    "post_sdk_level": 34
+  },
+  "boot_img": {
+    "bytes": 167772160,
+    "sha256": "c465d140e69d1ef5b0010168c41fbfd11a08037bb5a29f013a0175b660a64253",
+    "header_version": 2,
+    "page_size": 4096,
+    "header_size": 1660,
+    "kernel_offset": 4096,
+    "kernel_bytes": 51693584,
+    "kernel_sha256": "1e92084437d1df2ca581d276b1a8f11882872b9d653cec08632d34d3608be237",
+    "kernel_image": "uncompressed arm64 Image",
+    "kernel_text_offset": 524288,
+    "ramdisk_bytes": 1014759,
+    "ramdisk_sha256": "500df6358dc4d7cf0d374a8429d3aaf6a5a255d857be6efe567e6a4469ff6cc6",
+    "dtb_bytes": 28358721,
+    "dtb_sha256": "a8b7a7b6f927fdf20138c19f6d436b9d526bee8dc52bb1049aee6226a049a5c0",
+    "dtb_addr": "0x1f00000",
+    "os_version_hex": "0x18000193",
+    "avb_footer": true
+  },
+  "dtbo_img": {
+    "bytes": 25165824,
+    "sha256": "bc02420d69f070c32689bd30855aae402479ef5b3bd8f0d9d6cea2a326fa4e63",
+    "entries": 37,
+    "target_entry": 31,
+    "target_entry_file": "dtbo_31_id00000000_rev0.dtb",
+    "target_properties": {
+      "qcom,board-id": "<0x10008 0>",
+      "oplus,dtsi_no": "<0x5223>"
+    }
+  },
+  "base_dtb_bundle": {
+    "entries": 55,
+    "target_indices": {
+      "36": {
+        "model": "Qualcomm Technologies, Inc. kona v2.1 SoC",
+        "qcom,msm-id": "<0x164 0x20001>"
+      },
+      "37": {
+        "model": "Qualcomm Technologies, Inc. kona v2 SoC",
+        "qcom,msm-id": "<0x164 0x20000>"
+      },
+      "38": {
+        "model": "Qualcomm Technologies, Inc. kona v1 SoC",
+        "qcom,msm-id": "<0x164 0x10000>"
+      }
+    }
+  },
+  "stock_kernel": {
+    "version": "Linux version 4.19.157-perf+ (root@kvm-slave-build-s-vendor-04671300) (clang version 10.0.7 for Android NDK, GNU ld ...) #1 SMP PREEMPT Wed Mar 12 19:47:00 CST 2025",
+    "role": "static hardware/initialization reference only; not an XNU input"
+  }
+}
+

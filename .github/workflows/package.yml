@@ -1,0 +1,109 @@
+name: package
+
+# Standard UniXNU device packaging action (docs/porting/packaging.md).
+# It runs scripts/package.sh on a macOS runner alongside UniXNU and the board
+# UEFI firmware tree.
+#
+# BLOCKED until the companion firmware repository is created and published:
+#   1. Replace OWNER below with the GitHub account that hosts uefi-opd2101.
+#   2. Publish the firmware tree (currently absent from this workspace).
+#   3. Set the repository secret UNIXNU_UNIQUE_CHIP_ID.
+#   4. Fill the measured [bootimg.image] and [userdata] fields in board.toml.
+#
+# The platform seed (UNIXNU_UNIQUE_CHIP_ID) is baked into the images, so the
+# artifact belongs to one device only. Run only in a private/personal fork:
+# download the artifacts, then delete the workflow run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "OS profile of the images"
+        type: choice
+        options: ["17"]
+        default: "17"
+      check_only:
+        description: "Run scripts/package.sh --check only (preflight and patches)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: device
+          submodules: recursive
+
+      - uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: main
+          path: UniXNU
+          submodules: recursive
+
+      # Intentionally blocked: OWNER/uefi-opd2101 does not exist yet.
+      # Do not point this at another board's UEFI repository.
+      - uses: actions/checkout@v4
+        with:
+          repository: OWNER/uefi-opd2101
+          ref: main
+          path: uefi-opd2101
+          submodules: recursive
+
+      - name: Install macOS host tools
+        run: |
+          brew install dtc llvm lld cmake mtools blacktop/tap/ipsw
+          ok=1
+          for t in clang xcodebuild make git ninja cmake dtc fdtget fdtput aea compression_tool \
+                   mformat mcopy ipsw; do
+            command -v "$t" >/dev/null || { echo "missing tool: $t"; ok=0; }
+          done
+          for t in lld-link llvm-lib llvm-rc llvm-nm llvm-objcopy; do
+            [ -f "/opt/homebrew/opt/llvm/bin/$t" ] || [ -f "/opt/homebrew/opt/lld/bin/$t" ] || { echo "missing tool: $t"; ok=0; }
+          done
+          [ "$ok" = 1 ]
+
+      - name: Validate platform seed
+        if: ${{ !inputs.check_only }}
+        env:
+          seed: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+        run: |
+          if ! [[ "$seed" =~ ^[0-9a-fA-F]{8,16}$ ]]; then
+            echo 'Set repository secret UNIXNU_UNIQUE_CHIP_ID (8-16 hex digits).' >&2
+            exit 1
+          fi
+
+      - name: Run scripts/package.sh
+        working-directory: device
+        env:
+          UNIXNU_UNIQUE_CHIP_ID: ${{ secrets.UNIXNU_UNIQUE_CHIP_ID }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ inputs.check_only }}" = "true" ]; then
+            scripts/package.sh --os "${{ inputs.os }}" --check --uefi ../uefi-opd2101
+          else
+            scripts/package.sh --os "${{ inputs.os }}" --uefi ../uefi-opd2101
+          fi
+
+      - name: Upload images
+        if: ${{ !inputs.check_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: images-opd2101-${{ inputs.os }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            UniXNU/out/opd2101/*/*/boot/boot.img
+            UniXNU/out/opd2101/*/*/payload/payload.img
+            UniXNU/out/opd2101/*/*/kernel/kernel.macho
+            UniXNU/out/opd2101/*/*/package.manifest.json

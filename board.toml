@@ -1,0 +1,103 @@
+# UniXNU Format 2 board description for OPPO Pad (OPD2101 / OP5223).
+# Static bring-up skeleton: hardware values come from the official Android 14
+# package and opened DTBs/DTBO; unmeasured runtime values stay explicit TODOs.
+schema_version = 2
+
+[board]
+example = false
+name = "opd2101"
+kit = "opd2101"
+soc = "SM8250-AC"
+soc_source = "sm8250"
+os_profile = "ipados-17.7.11-21H461"
+description = "OPPO Pad 1 (OPD2101 / OP5223), Snapdragon 870 (SM8250-AC), 8 GB + 256 GB, iPadOS 17.7.11 / arm64 bring-up"
+
+[arch]
+# iPadOS 17 profiles support 4 KiB CPU pages. Hybrid 16 KiB CPU/4 KiB GPU
+# pages belong to the newer 27-series path and are not selected here.
+page_size = 4096
+
+[components]
+# Stage 1 only. Do not select Adreno740 (SM8550-only) or ShengNovatekTouch
+# (current catalog scope is NT36532/sheng). ShengUfs is reusable on SM8250
+# (alioth/j716f), but is deferred until storage bring-up and measured userdata.
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+
+[kernel]
+defconfig = "opd2101_defconfig"
+# Arrays replace inherited arrays, so every required prefix is repeated.
+config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
+patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "os:patches/xnu/series", "device:patches/xnu/series"]
+
+[device_tree]
+source = "device:dts/opd2101.dts"
+include_dirs = ["soc:dts"]
+
+[firmware]
+# Planned companion repository: no uefi-opd2101 package exists yet.
+# Paths follow the UniXNU/Mu-Silicium firmware layout and are not a claim
+# that the firmware can currently be built.
+config = "opd2101"
+dsc = "Platforms/OPPO/opd2101Pkg/opd2101.dsc"
+fd = "Build/opd2101Pkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd"
+submodules = ["Common/Mu", "Common/Mu_OEM_Sample"]
+# Required on the SM8250 path to mask unhandled GIC interrupts (IPCC INTID 0x105).
+patches = ["Resources/MuPatches/Gic-Spurious.patch"]
+packages = [
+  "{uefi}",
+  "{tree}/package",
+  "{tree}/drivers/DarwinBoot",
+  "{edk2}",
+  "{uefi}/Common/Mu",
+  "{uefi}/Common/Mu_OEM_Sample",
+  "{uefi}/Silicon/Qualcomm",
+  "{uefi}/Silicon/Silicium",
+]
+
+[firmware.defines]
+DEVICE_MODEL = "opd2101"
+ENABLE_SECUREBOOT = "0"
+
+# [bootimg.image], [bootimg.dtb_node] and [userdata] are intentionally omitted:
+# - Stock boot.img is 167,772,160 bytes (160 MiB), Android header v2, pagesize
+#   4096, with load addresses kernel 0x8000 / ramdisk 0x1000000 / tags 0x100 /
+#   dtb 0x1f00000. Those stock values are recorded evidence, but the exact
+#   UniXNU boot image contract accepted by OPPO ABL still requires a
+#   `fastboot boot` verification before pinning [bootimg.image].
+# - A future UEFI DTB supplies the bootloader-visible splash/reservation map.
+# - OPD2101 userdata GPT first_lba/last_lba/lba_bytes have not been measured on
+#   this exact 256 GB unit. Never copy another SM8250 board's geometry.
+
+[bootimg]
+# OPPO OPD2101 boot_a/boot_b stock partition size observed in the official image.
+max_image_bytes = 167772160
+
+[payload]
+volume = "OPD2101"
+# Keep well inside the measured 160 MiB boot partition; j716f uses 80 MiB.
+size_mib = 80
+loader = "firmware"
+title = "OPD2101 iPadOS 17 bring-up"
+timeout = 3
+# Minimal diagnostics for the first serial/video bring-up; hardware probes are
+# added only together with their implementing component/script.
+kernel_args = ["-v", "serial=3"]
+
+[payload.adt]
+# [payload.adt].chip_id is the Qualcomm kona msm-id identity written to
+# /chosen/chip-id by UniXNU for SM8250. The Apple iPad7,1 ApChipID (0x8011)
+# belongs to the inherited [ipsw] profile, not this field.
+chip_id = "0x164"
+unique_chip_id = "required"
+ipad_identity = true
+psci_method = "smc"
+
+[package]
+# Official packaging script resolves this sibling checkout.
+unixnu = "../UniXNU"
+# Stock 160 MiB boot partition limit, recorded for the release checks.
+boot_partition_bytes = 167772160
+
+[package.defconfig]
+"ipados-17.7.11-21H461" = "opd2101_defconfig"
+

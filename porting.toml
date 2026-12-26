@@ -1,0 +1,530 @@
+schema_version = 1
+
+[device]
+name = "opd2101"
+soc = "SM8250-AC"
+os_profile = "ipados-17.7.11-21H461"
+summary = "OPPO Pad 1 (OPD2101 / OP5223, SM8250-AC Snapdragon 870, 8 GB + 256 GB, Wi-Fi only, bootloader unlocked) UniXNU Format 2 bring-up skeleton for iPadOS 17.7.11 (21H461, arm64). Static package analysis and repository scaffolding are complete; no image has been built, flashed or booted."
+
+[[area]]
+id = "configuration"
+status = "implemented"
+components = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+paths = ["board.toml", "feeds.toml", "unixnu.lock", "configs/**", "patches/**", "dts/**", "porting.toml", "proprietary-files.txt", "tools/**", "docs/**", ".github/**", ".gitattributes", ".gitignore", "local.toml.example", "README.md", "AGENTS.md", "LICENSE"]
+inputs = [
+  "Device: OPPO Pad 1, model OPD2101, project OP5223 (oplus,dtsi_no 0x5223), China Wi-Fi SKU with Snapdragon 870 / SM8250-AC and bootloader unlocked.",
+  "User-confirmed target hardware for this unit: 8 GB RAM + 256 GB UFS.",
+  "Target OS: ipados-17.7.11-21H461, arm64, 4 KiB CPU pages; Prism source analysis covers UniXNU main, j716f, elish, dagu, alioth and uefi-j716f.",
+  "Official local package: D:/mCloudDownload/14.1801, ColorOS 14 / Android 14 OPD2101_14.0.0.1801(CN01), build OPD2101_11.H_3110_202503171646.",
+]
+configuration = [
+  "board.toml uses schema_version = 2, example = false, name = opd2101, kit = opd2101, soc = SM8250-AC, soc_source = sm8250, os_profile = ipados-17.7.11-21H461, arch.page_size = 4096.",
+  "Selected Stage 1 components: ArmDTPlatform, ArmCpu, SoftwareAES, XnuPrelink, DarwinBoot. Adreno740 (SM8550-only) and ShengNovatekTouch (different touch scope) are intentionally not selected; ShengUfs is reusable on SM8250 by alioth/j716f but is deferred until the storage stage and measured OPD2101 geometry.",
+  "kernel.defconfig = opd2101_defconfig with arch, sm8250 and ipados config fragments and arch/soc/os/device patch series order.",
+  "device_tree.source = device:dts/opd2101.dts with include_dirs = [soc:dts]; the DTS includes sm8250.dtsi from the pinned feed.",
+  "feeds.toml pins sm8250 at commit 166235ec2480ff0992627b7aafa15c65ce6b4efa; unixnu.lock records the resolved upstream Apple OSS/edk2 pins carried from the verified Format 2 skeleton.",
+  "[payload.adt].chip_id = 0x164 is the Qualcomm kona msm-id value; Apple iPad7,1 ApChipID 0x8011 remains inherited from the ipsw profile and is not substituted here.",
+]
+procedure = [
+  "Open the official UniXNU docs for porting, device repository, records, UEFI and UFS before extending this skeleton.",
+  "Run ./unixnu defconfig opd2101_defconfig -D ../UniXNU-opd2101 --os 17, ./unixnu fetch -D ../UniXNU-opd2101, and ./unixnu status --json -D ../UniXNU-opd2101 --os 17 on a Linux/macOS host.",
+  "Run python3 scripts/porting-record.py check --device ../UniXNU-opd2101 after every record or configuration change.",
+]
+findings = [
+  "Format 2 minimal board/config/DTS/record files are now present and parseable as TOML; no unmeasured board value was copied from another device.",
+  "The community SM8250 feed was fetched and checked to contain soc.toml, dts/sm8250.dtsi, configs/sm8250.config and the two SoC SMP patches at the pinned commit.",
+  "A single nominal 8 GiB memory range is recorded for the ADT generator, while exact physical bank holes remain a measured TODO and are documented separately.",
+  "The Format 2 public skeleton files (official package.sh, package placeholder, LICENSE, package workflow, and 14-area porting record) are present; the package workflow remains intentionally blocked on the unpublished uefi-opd2101 tree.",
+]
+completion = [
+  "Official unixnu status resolves the board, sm8250 feed, iPadOS 17.7.11 profile and Stage 1 component set, and porting-record.py validates all 14 areas.",
+  "All later hardware areas consume only measured OPD2101 values with recorded provenance.",
+]
+limits = [
+  "Only Stage 1 configuration is implemented; storage, display, input, GPU, wireless, audio and power drivers are planned.",
+  "No full build or hardware boot has been performed; no uefi-opd2101 firmware repository exists yet.",
+]
+next_action = [
+  "Run the upstream CLI validation on a Linux/macOS host, then collect the missing on-device read-only memory/GPT/firmware facts.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records package identity, opened base DTB/DTBO indices and subsystem facts for OPD2101." },
+  { kind = "source", reference = "docs/firmware-provenance.json", result = "Pins boot.img and dtbo.img hashes, header fields and selected DTS indices." },
+  { kind = "source", reference = "feeds.toml", result = "Pins the SM8250 community SoC feed commit 166235ec2480ff0992627b7aafa15c65ce6b4efa." },
+  { kind = "source", reference = "dts/opd2101.dts", result = "Includes sm8250.dtsi and documents OPD2101 memory, reserved-memory and peripheral inventory." },
+]
+
+[[area]]
+id = "firmware"
+status = "planned"
+components = ["DarwinBoot"]
+paths = ["board.toml", "dts/**", "proprietary-files.txt", ".github/workflows/package.yml"]
+inputs = [
+  "A companion uefi-opd2101 Mu-Silicium package must be created; none is published in this workspace.",
+  "Official OPD2101 boot.img uses Android boot header v2 with page size 4096, kernel offset 4096, ramdisk and 55 concatenated FDTs.",
+  "Official dtbo.img entry 31 identifies project 0x5223 and qcom,board-id <0x10008 0>.",
+]
+configuration = [
+  "board.toml [firmware] provisionally points to Platforms/OPPO/opd2101Pkg/opd2101.dsc and Build/opd2101Pkg/{target}_CLANGPDB/FV/SILICIUM_UEFI.fd.",
+  "firmware.defines sets DEVICE_MODEL = opd2101 and ENABLE_SECUREBOOT = 0 as development settings; verify against the eventual package.",
+  "[bootimg.image] is omitted until UniXNU's boot image header/offsets accepted by OPPO ABL are measured; stock header v2 is not treated as proof.",
+]
+procedure = [
+  "Create uefi-opd2101 independently using uefi-j716f as an architectural reference only, with OPD2101 memory map and board drivers.",
+  "Include UniXNU, UniXNUDxe, DarwinBoot, UniXNURamDiskDxe, DiskIoDxe, PartitionDxe and FAT support in the firmware DSC/FDF.",
+  "Preserve stock bootloader rollback and test with fastboot boot only; do not flash until verified.",
+]
+findings = [
+  "No uefi-opd2101 firmware exists, so package.sh and the checked-in package workflow cannot produce a bootable image yet; the workflow's OWNER/uefi-opd2101 reference is an explicit placeholder to replace after publishing the firmware repository.",
+  "boot.img total 167,772,160 bytes contains AVB footer; UniXNU output layout and signing/verification behavior on OPPO ABL remain untested.",
+]
+completion = [
+  "uefi-opd2101 builds, publishes a GOP framebuffer and enters DarwinBoot, and the boot image format is accepted by OPPO ABL.",
+]
+limits = [
+  "No firmware checkout, no firmware volume and no OPPO ABL boot test exist.",
+]
+next_action = [
+  "Clone the OPPO kernel driver references for KTZ8866/DSI/USB, create uefi-opd2101, preserve the ABL cont_splash GOP and implement its OPD2101 MemoryMapLib.",
+]
+evidence = [
+  { kind = "source", reference = "docs/firmware-provenance.json", result = "Records stock boot and dtbo structure and hashes used to plan firmware integration." },
+  { kind = "source", reference = "https://unixnu.com/porting/uefi-firmware", result = "Defines required Mu-Silicium firmware integration and payload drivers." },
+]
+
+[[area]]
+id = "cpu"
+status = "planned"
+components = ["ArmCpu", "ArmDTPlatform"]
+paths = ["dts/**", "configs/**", "feeds.toml"]
+inputs = [
+  "SM8250 kona v2.1 (msm-id 0x164 0x20001) with 8 cores: 4x Cortex-A55 and 4x Cortex-A77.",
+  "PSCI method smc, 19.2 MHz timebase, GICv3 distributor 0x17a00000 and redistributor 0x17a60000.",
+  "EPSS compatible qcom,cpufreq-hw-epss with three domains at 0x18591000, 0x18592000 and 0x18593000.",
+]
+configuration = [
+  "Stage 1 enables CONFIG_XNU_ARM_DT_PLATFORM and CONFIG_XNU_ARMCPU through opd2101_defconfig and loads soc:configs/sm8250.config.",
+  "CPU topology comes from the pinned feed dts/sm8250.dtsi; all eight CPUs remain described but secondary CPU bring-up is deferred to later Stage 4 work.",
+]
+procedure = [
+  "Prove CPU0 first with ArmDTPlatform/ArmCpu and GICv3/timer, then apply SoC SMP patches and test all eight MPIDRs.",
+  "Port EPSS CPUfreq and L3 scaling only after verifying OPD2101 regulator/clock votes from the stock kernel or firmware.",
+]
+findings = [
+  "The official base DTB directly identifies kona v2.1 and eight enabled CPU nodes; the DTBO entry identifies the OP5223 board overlay.",
+  "j716f and alioth demonstrate the SM8250 SMP/EPSS patterns, but their OPP tables and MPIDR bring-up sequencing are not assumed as OPD facts.",
+]
+completion = [
+  "CPU0 reaches early XNU entry, all eight cores can be brought online with GIC/IPI and timers, and EPSS frequency changes match hardware.",
+]
+limits = [
+  "No OPP2101 CPUfreq or SMP run exists yet; Stage 1 intentionally keeps the single-core early-boot baseline.",
+]
+next_action = [
+  "After firmware handoff works, enable and test CPU0, then add the pinned SM8250 SMP patches and measure all cores.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records CPU, GICv3, timer and EPSS facts from base DTB #36." },
+  { kind = "source", reference = "feeds.toml", result = "Pins the SM8250 feed that supplies the shared CPU topology DTSI and SMP patches." },
+]
+
+[[area]]
+id = "memory"
+status = "planned"
+components = ["ArmDTPlatform"]
+paths = ["dts/**", "board.toml", "docs/hardware-baseline.md"]
+inputs = [
+  "User confirms this OPD2101 unit has 8 GB RAM + 256 GB storage.",
+  "Stock base DTB /memory is a bootloader-filled zero placeholder; the package does not expose the live bank layout.",
+  "Opened base DTB supplies fixed reserved regions including hyp, xbl_aop, SMEM, cmd-db, OPPO kboot log, PIL regions, splash, dfps, ramoops and an overlapping disp_rdump range.",
+]
+configuration = [
+  "dts/opd2101.dts records one nominal 8 GiB range at 0x80000000 only because UniXNU's ADT generator requires one contiguous enabled memory range.",
+  "Reserved-memory nodes are inventoried as documentation and future UEFI input; they are not yet an approved UEFI memory map.",
+  "payload owned_memory_size and dram_size are intentionally not pinned until the live memory map is measured.",
+]
+procedure = [
+  "Read /proc/iomem, /proc/meminfo and the live hardware FDT on the exact 8 GB SKU, then construct the UEFI free-memory map by subtracting the union of all reservations.",
+  "Validate the UEFI MemoryMapLib output against firmware logs before handing a window to DarwinBoot.",
+]
+findings = [
+  "cont_splash_region@9c000000 (0x2300000) and disp_rdump_region@9c000000 (0x800000) overlap; both are also relevant to display bring-up.",
+  "kboot_uboot_logmem@0x9fe00000 is an OPPO/XBL UEFI log region with xbluefi-offset 0x1f7000 and should be preserved during early diagnostics.",
+]
+completion = [
+  "The UEFI and ADT memory windows match the measured 8 GB device, all reserved ranges are excluded exactly once, and DRAM/DMA owners receive documented regions.",
+]
+limits = [
+  "No live /proc/iomem, live FDT or UEFI memory-map dump has been captured; bank holes remain unresolved.",
+]
+next_action = [
+  "Collect the device's live memory map and compare it with dts/opd2101.dts reserved nodes before writing MemoryMapLib.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Lists the reserved-memory ranges and highlights the overlapping splash/rdump ranges." },
+  { kind = "source", reference = "dts/opd2101.dts", result = "Contains the nominal 8 GiB memory range and transcribed OP5223 reserved-memory inventory." },
+]
+
+[[area]]
+id = "storage"
+status = "planned"
+components = []
+paths = ["board.toml", "dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+inputs = [
+  "UFS host ufshc@1d84000 (0x3000), ICE 0x1d90000 (0x8000), PHY 0x1d87000 (0xe00), 2 lanes and GIC SPI 265 (IRQ 0x109).",
+  "Stock overlay enables the UFS nodes and supplies regulator/current overrides.",
+  "User reports 256 GB storage; exact LUN capacity and GPT layout are unmeasured.",
+  "ShengUfs is already reused on SM8250 by alioth and j716f (native-ufs-stream values are board-specific and must be measured for OPD2101).",
+]
+configuration = [
+  "Stage 1 leaves CONFIG_XNU_NATIVE_UFS, CONFIG_XNU_SOURCE_STORAGE and CONFIG_XNU_NATIVE_RAM_BLOCK unset.",
+  "[userdata] is omitted until first_lba, last_lba and lba_bytes are read on this exact unit.",
+]
+procedure = [
+  "Reuse the SM8250-validated ShengUfs 8-slot/SPI265 architecture from alioth/j716f with OPD2101 PHY/ICE/regulator values, then verify SMMU streams and LUN geometry on this exact device.",
+  "Start read-only with an OS/SystemOS window, validate APFS and launchd reads, then add RamBlock and measured persistent userdata.",
+]
+findings = [
+  "ShengUfs is not SM8550-only: alioth and j716f reuse it on SM8250. OPD2101 shares the controller/PHY window layout but must prove its own ICE, SMMU streams, LUN and userdata geometry.",
+  "The 256 GB SKU is known only by user report; no on-device partition table has been read yet.",
+]
+completion = [
+  "UFS enumerates all required LUNs, read-only APFS root/SystemOS works, and persistent writes are bounded to measured userdata.",
+]
+limits = [
+  "No storage driver is implemented in this Stage 1 skeleton and no GPT/LUN measurement exists.",
+]
+next_action = [
+  "Read UFS/GPT geometry from the unlocked device and implement the OPD2101 storage stage.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Documents OPD2101 UFS windows, SPI265, lanes and missing partition geometry." },
+  { kind = "source", reference = "https://unixnu.com/porting/ufs", result = "Official UFS porting requirements used to leave userdata unset until measured." },
+]
+
+[[area]]
+id = "display"
+status = "planned"
+components = []
+paths = ["dts/**", "docs/hardware-baseline.md"]
+inputs = [
+  "BOE NT36523W LCD video panel, dual DSI dualctl-split 800x2560 per half = 1600x2560 logical, 24 bpp, no DSC, 60/120 Hz.",
+  "Panel uses 3-lane C-PHY (qcom,panel-cphy-mode, lane-0/1/2, cphy_byte_clk0/cphy_pixel_clk0), not D-PHY.",
+  "Reset TLMM GPIO75, TE GPIO66, TP-CS GPIO43, error-flag GPIO46/slave58; stock cont_splash_region at 0x9c000000 size 0x2300000 overlaps disp_rdump_region at 0x9c000000 size 0x800000.",
+  "Single external KTZ8866 backlight at I2C 0x11 on qupv3_se5_i2c (/soc/i2c@994000), hw-en TLMM GPIO62, range 0x0a..0x7ff, DTBO default 0x640.",
+  "Pixelworks Iris5 template at I2C 0x26 on qupv3_se2_i2c (/soc/i2c@988000) is an OPPO generic DTBO residue and is not referenced by either OPD2101 BOE panel node.",
+]
+configuration = [
+  "Stage 1 does not select GopFramebuffer or enable CONFIG_XNU_NATIVE_LEGACY_DISPLAY / CONFIG_XNU_NATIVE_MOBILE_DISPLAY.",
+  "Stage 1 architectural rule: keep ABL's existing cont_splash GOP and do not reset the panel or reinitialize 3-lane C-PHY/DSI; OPD2101 is Incell TDDI and panel reset/TP-CS is coupled to NT36523 SRAM firmware.",
+  "The stock splash region is preserved in the DTS inventory as the future inherited GOP framebuffer candidate, not yet claimed as the active framebuffer.",
+]
+procedure = [
+  "In uefi-opd2101, preserve the ABL-established cont_splash framebuffer/GOP and measure its actual 1600x2560 stride, pixel format and address; do not blindly reset or reinitialize the C-PHY/DSI panel.",
+  "Expose the inherited GOP through GopFramebuffer when handoff is measured; only add KTZ8866 control on qupv3_se5_i2c (I2C 0x11, HW EN GPIO62) with a sequence that does not reset the panel/TDDI.",
+  "Defer full dual-DSI BOE NT36523W reinitialization, DPU zero-copy scanout and Iris5 until the coupled touch power/reset handoff is proven safe.",
+]
+findings = [
+  "OPD2101 display is not j716f's RM692E6 OLED and does not use DCS backlight control; single KTZ8866 is a separate I2C backlight device on qupv3_se5_i2c / i2c@994000.",
+  "The panel is 3-lane C-PHY, not D-PHY; following a D-PHY initialization path would target the wrong PHY and could also drop the Incell TDDI firmware.",
+  "Pixelworks Iris5 is a generic OPPO DTBO residue, not an OPD2101 display bridge; two BOE timing nodes exist and the exact live variant must be measured.",
+]
+completion = [
+  "UEFI shows a stable framebuffer, XNU presents a correct 1600x2560 desktop and backlight brightness changes work.",
+]
+limits = [
+  "No display driver, no GOP measurement and no panel power-on test has been run.",
+]
+next_action = [
+  "Build uefi-opd2101 around inherited ABL GOP first; only then validate KTZ8866 and panel sequencing without disturbing Incell TDDI power.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records BOE NT36523W 3-lane C-PHY geometry, overlap, GPIOs, single KTZ8866 bus and Iris5 residue." },
+  { kind = "source", reference = "https://unixnu.com/porting/display", result = "Official display porting checklist used to stage GOP before DPU/panel drivers." },
+]
+
+[[area]]
+id = "input"
+status = "planned"
+components = []
+paths = ["dts/**", "docs/hardware-baseline.md"]
+inputs = [
+  "Novatek NT36523 touch controller (compatible novatek,nf_nt36523, project_id 0x5223, external name FA261) on qupv3_se14_spi = /soc/spi@880000, 9.6 MHz, 32x50 TX/RX, IRQ TLMM GPIO39, 1600x2560 coords.",
+  "Pen support: 4x6 TX/RX, 3200x5120 coordinates, pressure 4096; DTS firmware-data-0 block in overlay fragment 58.",
+  "NOFLASH Host-Download + Incell TDDI: CONFIG_TOUCHPANEL_NOVA_NT36523_NOFLASH=y; firmware may live in SRAM and panel reset / TP-CS GPIO43 is coupled to touch power.",
+]
+configuration = [
+  "No input component is selected in Stage 1 and no touch driver is implemented yet.",
+  "The DTS inventory records only opened OPD2101 touch facts; the SPI controller is qupv3_se14_spi (/soc/spi@880000), not SE4, and elish firmware/wiring is not copied.",
+  "Stage 1 must not reset or power-cycle the panel/TDDI because doing so can erase the NT36523 SRAM firmware loaded by the stock bootloader.",
+]
+procedure = [
+  "Preserve the ABL-powered NT36523 state through UEFI/XNU; measure the live touch firmware version and Host-Download handshake without resetting the panel.",
+  "Implement QcomGeniSpi for qupv3_se14_spi plus an OPD2101 NT36523 adapter (referencing elish's protocol experience) with Host-Download or strict state preservation, then connect HID input.",
+]
+findings = [
+  "OPD2101 is confirmed Novatek NT36523, not a Himax touch SKU and not the existing catalog's ShengNovatekTouch target.",
+  "DTBO fixups bind touch fragments 58/70 to qupv3_se14_spi (/soc/spi@880000); the earlier SE4 hypothesis was incorrect.",
+  "NOFLASH Host-Download + Incell TDDI means touch SRAM firmware is coupled to panel reset/TP-CS; firmware data embedded in fragment 58 must be handled with OPPO project ID/version checks, never a foreign blob.",
+]
+completion = [
+  "Finger contacts map onto 1600x2560 with stable IDs, release events and pen coordinates are delivered as HID input.",
+]
+limits = [
+  "No touch firmware extraction, controller probe or input test has been performed.",
+]
+next_action = [
+  "Extract OPD2101 touch firmware/protocol data and adapt an NT36523 SPI driver once display and storage stages can show and persist input.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records OPD2101 NT36523 se14 SPI, IRQ, coordinates, pen, NOFLASH/Incell coupling and firmware-data." },
+  { kind = "source", reference = "https://unixnu.com/porting/input", result = "Official input porting checklist." },
+]
+
+[[area]]
+id = "gpu"
+status = "planned"
+components = []
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+inputs = [
+  "Adreno 650 KGSL at 0x3d00000, GMU at 0x3d6a000, GPU SMMU at 0x3da0000, IRQ SPI 300.",
+  "Stock DTB exposes KGSL/GMU/SMMU nodes and GPU firmware reserved region.",
+  "GPU power-level speed bins in the opened DTB: speed-bin 0 max 587 MHz, speed-bin 1 max 670 MHz, speed-bin 2 max 670 MHz, speed-bin 3 max 525 MHz; the live bin must be measured.",
+  "j716f and alioth provide SM8250 A650 bring-up experience; current catalog Adreno740 component is SM8550-only.",
+]
+configuration = [
+  "Stage 1 leaves CONFIG_XNU_NATIVE_ADRENO unset and does not select Adreno740 or NativeMetal.",
+  "No A650 GPU firmware hashes are listed yet.",
+]
+procedure = [
+  "After storage/display baseline, select SM8250-compatible AdrenoFirmware/AdrenoPM4/ArmSmmu4K building blocks and implement an OPD2101 A650 KMD.",
+  "Extract and hash official A650/GMU/ZAP firmware, verify SMMU streams and GMU power votes, then enable GPU compositing.",
+]
+findings = [
+  "The SoC feed includes Sm8250Platform GMU helpers for A650, but they are not itself a complete board GPU driver.",
+  "Using A740 register programming or NativeMetal on A650 would target the wrong GPU generation; hardcoding 587 MHz ignores the OPD2101 speed-bin table.",
+]
+completion = [
+  "Adreno 650 KMD initializes GMU/HFI and SMMU, exposes a working Metal-capable renderer and passes sustained rendering without faults.",
+]
+limits = [
+  "No GPU firmware, driver or GPU test is present.",
+]
+next_action = [
+  "Collect A650 firmware and stream assignments after the display/storage interface is verified.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records A650/GMU/SMMU windows and catalog-generation cautions." },
+  { kind = "source", reference = "https://unixnu.com/porting/gpu", result = "Official GPU porting guidance." },
+]
+
+[[area]]
+id = "network"
+status = "planned"
+components = []
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+inputs = [
+  "QCA6390 Wi-Fi/BT combo, CNSS node at 0xb0000000, WLAN enable TLMM GPIO20, BT reset TLMM GPIO21, SW ctrl TLMM GPIO124.",
+  "PCIe perst TLMM GPIO79 and wake TLMM GPIO81; BT UART is qupv3_se6_4uart (/soc/qcom,qup_uart@998000) from overlay fragment 60.",
+  "OPD2101 is Wi-Fi only; there is no cellular modem requirement.",
+  "QCA6390 board firmware/BDF, SMMU streams and BT baud/flow configuration are not yet extracted for OPD2101.",
+]
+configuration = [
+  "Stage 1 selects no wireless component; all such drivers and firmware remain pending.",
+  "Bluetooth transport is fixed by open DTBO evidence to qupv3_se6_4uart (/soc/qcom,qup_uart@998000); baud and flow control remain to be validated against the OPPO driver.",
+  "Debug serial for diagnostics is qupv3_se12_2uart (/soc/qcom,qup_uart@a90000).",
+]
+procedure = [
+  "Extract OPPO QCA6390 firmware and BDF from the official package; verify PCIe/MHI/SMMU stream IDs, GPIO79/81/124 sequencing and the confirmed se6 BT UART.",
+  "Adapt the j716f/alioth QCA6390 ath11k/MHI and Bluetooth stacks with OPD-specific firmware and power sequencing on qupv3_se6_4uart.",
+]
+findings = [
+  "Same chipset family as j716f/alioth, but OPPO board-level firmware and regulator/reset sequencing cannot be copied blindly.",
+]
+completion = [
+  "Wi-Fi scans and associates reliably, Bluetooth initializes, and both survive reconnect/resume tests.",
+]
+limits = [
+  "No OPD2101 firmware file or network driver is present.",
+]
+next_action = [
+  "Inventory OPPO QCA6390 firmware/BDF and BT UART from official artifacts after the core boot path works.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records QCA6390 CNSS/BT facts and unresolved firmware/UART inputs." },
+  { kind = "source", reference = "https://unixnu.com/porting/network", result = "Official network porting guide." },
+]
+
+[[area]]
+id = "cellular"
+status = "not-applicable"
+components = []
+paths = ["README.md", "board.toml", "docs/hardware-baseline.md"]
+inputs = [
+  "The target is the China-region Wi-Fi OPPO Pad 1 (OPD2101 / OP5223); there is no cellular modem feature in scope.",
+]
+configuration = [
+  "No baseband, SIM, QMI/QRTR cellular or modem component will be selected for this device.",
+]
+procedure = [
+  "Keep cellular not-applicable unless a different hardware SKU with a modem is explicitly targeted.",
+]
+findings = [
+  "OPD2101 device tree contains modem/PIL-related template nodes but the Wi-Fi product does not require cellular bring-up.",
+]
+completion = [
+  "The record continues to mark cellular out of scope with zero selected components.",
+]
+limits = [
+  "not-applicable: Wi-Fi-only OPD2101 has no modem to bring up in this port.",
+]
+next_action = [
+  "No cellular work is planned.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Documents that the target OPD2101 is a Wi-Fi-only variant." },
+  { kind = "source", reference = "https://unixnu.com/porting/records", result = "Defines not-applicable for hardware absent from the board scope." },
+]
+
+[[area]]
+id = "audio"
+status = "planned"
+components = []
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+inputs = [
+  "Four NXP TFA98xx amplifiers (DTB compatible nxp,tfa98xx) at I2C 0x35, 0x34, 0x37, 0x36 on i2c2 = /soc/i2c@990000, with OPPO-private audio-drv routing properties.",
+  "oplus,audio-drv names tfa98xx.2-0035/0034/0037/0036 and DAI tfa98xx-aif-2-35/34/37/36 with oplus,speaker-tdm-port-id-flag = 1.",
+  "ADSP reserved region at 0x91b00000 size 0x2500000 and stock ADSP/GLINK nodes exist.",
+  "Stock base DTB includes template WSA/Bolero nodes and DTBO includes wcd938x-codec/SoundWire nodes; template presence does not prove the real OPD2101 speaker/mic route, which is controlled by OPPO machine drivers.",
+]
+configuration = [
+  "Stage 1 selects no audio component and no ADSP firmware is staged.",
+  "j716f CS35L41/Bolero audio code is not selected or claimed as compatible.",
+]
+procedure = [
+  "Extract OPPO audio driver/ACDB/TFA98xx calibration and map the real i2c2 TDM/I2S, ADSP and WCD938x/headset paths; verify which template nodes are actually wired.",
+  "Implement ADSP PIL/GLINK/APR plus TFA98xx after the base OS boots, then validate playback/capture with safe volume limits.",
+]
+findings = [
+  "OPD2101's audio amplifier part (TFA98xx x4) differs materially from j716f (CS35L41 x4), so the board driver and machine routing cannot be reused unchanged.",
+]
+completion = [
+  "ADSP starts, TFA98xx devices initialize, and speakers/microphone pass basic playback and capture tests.",
+]
+limits = [
+  "No OPPO audio firmware, routing map or board driver exists yet.",
+]
+next_action = [
+  "Obtain OPPO kernel audio initialization and firmware data for OPD2101 and defer implementation until after core desktop bring-up.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records TFA98xx addresses, OPPO audio-drv properties and ADSP/GLINK facts." },
+  { kind = "source", reference = "https://unixnu.com/porting/audio", result = "Official audio porting guide." },
+]
+
+[[area]]
+id = "power"
+status = "planned"
+components = []
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+inputs = [
+  "PM8150/PM8150B/PM8150L/PM8009 PMIC family; SMB5 charger and SC8547 charge pump at I2C 0x6f on qupv3_se13_i2c (/soc/i2c@a94000), IRQ TLMM GPIO51, charging switch1 TLMM GPIO82.",
+  "Battery profile 5482924_oppo_oslo_8360mah_averaged_masterslave_nov3rd2021, capacity 8360 mAh, max voltage 0x43e6d0, FG CV threshold 0x10fe, battery id 68 kOhm.",
+  "bq27541@55 is disabled in the stock overlay; OPPO Pencil wireless charger at 0x3b on qupv3_se0_i2c (/soc/i2c@980000) is deferred.",
+  "PM8150 RTC/buttons and PM8150B fuel gauge/charger paths exist, but OPPO uses its own battery/charging integration.",
+]
+configuration = [
+  "Stage 1 selects no power/battery component and does not use j716f battery curves.",
+  "Power button/volume handling and clean PSCI shutdown remain future work.",
+]
+procedure = [
+  "Port PM8150 RTC/key and PM8150B charger telemetry foundations, then integrate OPPO SC8547 and 8360 mAh battery profile.",
+  "Validate charge/discharge curves and thermal limits only with safe limits and stock fallback available.",
+]
+findings = [
+  "j716f PM8150/SMB5 code gives architectural guidance, but battery data and SC8547 behavior are OPPO-specific.",
+]
+completion = [
+  "RTC, power/volume keys, shutdown, battery telemetry and safe charging all match measured hardware behavior.",
+]
+limits = [
+  "No charger, fuel-gauge or thermal driver exists and no battery test has been run.",
+]
+next_action = [
+  "Extract OPPO battery/charging kernel code and SPMI/I2C register details before enabling any charging path.",
+]
+evidence = [
+  { kind = "source", reference = "docs/hardware-baseline.md", result = "Records PMIC, SC8547, battery profile and charging caveats." },
+  { kind = "source", reference = "https://unixnu.com/porting/power", result = "Official power porting guide." },
+]
+
+[[area]]
+id = "packaging"
+status = "planned"
+components = ["XnuPrelink"]
+paths = ["board.toml", "scripts/package.sh", "configs/**", "patches/**", "package/**", ".github/workflows/package.yml"]
+inputs = [
+  "Official iPadOS 17.7.11 (21H461) IPSW profile provides Apple image identity, prelink roots and trust cache hashes.",
+  "scripts/package.sh is copied unchanged from the official Format 2 device template (9,748 B), package/.gitkeep keeps the directory, and .github/workflows/package.yml follows the documented packaging action shape.",
+  "No uefi-opd2101 firmware checkout exists; [bootimg.image] and [userdata] remain unset.",
+]
+configuration = [
+  "board.toml [package] unixnu = ../UniXNU and package.defconfig maps ipados-17.7.11-21H461 to opd2101_defconfig.",
+  "payload target/volume/title/timeout are set for an early serial bring-up, while board-specific probes are not yet included.",
+]
+procedure = [
+  "On Linux/macOS, resolve the official profile with unixnu fetch and verify status before requesting any package build.",
+  "Before running package.yml, replace its OWNER/uefi-opd2101 checkout with the actual published firmware repository. On macOS, build a test boot.img only after uefi-opd2101, [bootimg.image] and data handling are implemented.",
+]
+findings = [
+  "Stage 1 uses only generic arm64/SM8250/iPadOS 17 paths, so a full package is expected to fail until the firmware repository, board drivers/firmware and measured bootimg/userdata values exist.",
+]
+completion = [
+  "An official package build reproduces a boot.img for the verified OPPO ABL contract and all artifacts are checksummed and documented.",
+]
+limits = [
+  "No full package has been built; the checked-in package.yml is intentionally blocked because it references an unpublished OWNER/uefi-opd2101 repository.",
+]
+next_action = [
+  "Fill [bootimg.image] and [userdata] from measurements, publish uefi-opd2101, update the workflow checkout owner, then run the official package workflow.",
+]
+evidence = [
+  { kind = "source", reference = "scripts/package.sh", result = "Official unmodified packaging entrypoint copied from the Format 2 template." },
+  { kind = "source", reference = "board.toml", result = "Defines package mapping and intentionally omits unverified bootimg/userdata fields." },
+  { kind = "source", reference = ".github/workflows/package.yml", result = "Provides the macOS packaging action skeleton with an explicitly blocked unpublished firmware checkout." },
+]
+
+[[area]]
+id = "diagnostics"
+status = "planned"
+components = []
+paths = ["docs/porting-plan.md", "docs/hardware-baseline.md", "tools/**"]
+inputs = [
+  "UEFI and XNU bring-up need serial/CDC-ACM logs, preserved kboot/XBL log access, and an easy rollback to Fastboot/EDL recovery; stock debug console is qupv3_se12_2uart (/soc/qcom,qup_uart@a90000).",
+  "Current host tools only parse and inspect stock images; no device transport is installed in this workspace.",
+]
+configuration = [
+  "Stage 1 keeps -v and serial=3 in payload kernel_args for initial diagnostics.",
+]
+procedure = [
+  "Capture command, revision, image hash and boot checkpoint for every device test.",
+  "Use only read-only ADB/sysfs/fastboot getvar collection until a safe test image exists; never expose platform secret values.",
+]
+findings = [
+  "A connected non-target device (Xiaomi/Redmi) was observed on the analysis PC; it was not touched and must not be used for OPD measurements.",
+  "No OPD2101 device command or boot checkpoint has been recorded yet.",
+]
+completion = [
+  "Each claimed milestone has reproducible commands, a full source revision, logs and an explicit rollback result.",
+]
+limits = [
+  "No device-attached verification logs exist; no image can be safely flashed yet.",
+]
+next_action = [
+  "Collect read-only facts from the actual OPD2101 once connected, then record UEFI and XNU checkpoints as they are verified.",
+]
+evidence = [
+  { kind = "source", reference = "docs/porting-plan.md", result = "Defines staged checkpoints, read-only collection commands and rollback rules." },
+  { kind = "source", reference = "https://unixnu.com/porting/records", result = "Official evidence and verification-level rules." },
+]
+

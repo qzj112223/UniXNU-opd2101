@@ -1,0 +1,18 @@
+# OPPO Pad (OPD2101 / OP5223), SM8250-AC, arm64, iPadOS 17.7.11 (21H461).
+# Stage 1 skeleton: CPU/DT platform, generic GIC/timer, source corecrypto and
+# prelinked XNU. Storage, display, touch, USB, GPU, wireless and audio remain
+# explicitly unset until their board drivers and firmware inputs are present.
+CONFIG_XNU_SOURCE_CORECRYPTO14=y
+CONFIG_XNU_SOURCE_PTHREAD=y
+CONFIG_XNU_ARM_DT_PLATFORM=y
+CONFIG_XNU_ARMCPU=y
+CONFIG_XNU_CRYPTO_BOOTSTRAP="prelinked"
+CONFIG_XNU_DT_PANIC_REGION=y
+
+# CONFIG_XNU_NATIVE_UFS is not set
+# CONFIG_XNU_NATIVE_RAM_BLOCK is not set
+# CONFIG_XNU_NATIVE_ADRENO is not set
+# CONFIG_XNU_NATIVE_MOBILE_DISPLAY is not set
+# CONFIG_XNU_NATIVE_LEGACY_DISPLAY is not set
+# CONFIG_XNU_ARMVIRT_PLATFORM is not set
+
