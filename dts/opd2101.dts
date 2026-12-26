@@ -13,29 +13,40 @@
  *   boot.img concatenated FDT #36 -> kona v2.1, msm-id <0x164 0x20001>
  *   dtbo.img entry #31 -> qcom,board-id <0x10008 0>, oplus,dtsi_no <0x5223>
  *
- * Static hardware summary (full provenance in docs/hardware-baseline.md):
+ * Static hardware summary (full provenance in docs/hardware-baseline.md and
+ * docs/device-measurements.md):
  *   CPU: 4x Cortex-A55 + 3x Cortex-A77 + 1x Cortex-A77 prime; PSCI smc;
  *        19.2 MHz timebase; GICv3 0x17a00000 / 0x17a60000.
- *   Memory: this exact unit is 8 GB + 256 GB (user-confirmed). The stock
- *        kona /memory node is replaced at boot and the Android package does
- *        not publish the live bank split. One 8 GiB range is recorded below
- *        as the nominal ADT range; exact multi-bank gaps and usable windows
- *        still require a live /proc/iomem or firmware memory-map capture.
+ *   Memory: this exact unit is 8 GB + 256 GB. Live hardware FDT /memory is
+ *        <0x80000000 0x3bb00000> (low bank, ~0.933 GiB), <0xc0000000
+ *        0xc0000000> and <0x180000000 0x100000000> (contiguous 7 GiB high
+ *        bank ending at 0x280000000). A 69 MiB gap separates low and high.
+ *        /proc/iomem top-level System RAM totals 0x1e3830000 (~7.555 GiB)
+ *        with runtime nested reserved union 0x26af9000 (~0.604 GiB). Those
+ *        are Linux runtime views, not a final UEFI memory map.
  *   UFS: ufshc@1d84000 (0x3000), UFS PHY 0x1d87000 (0xe00), ICE
- *        0x1d90000 (0x8000), IRQ 0x109 (GIC SPI 265), 2 lanes.
+ *        0x1d90000 (0x8000), IRQ 0x109 (GIC SPI 265), 2 lanes. Six LUNs,
+ *        4096-byte logical/physical blocks; boot is sde11 (160 MiB),
+ *        dtbo is sde19 (24 MiB), userdata is sda11 LBA 2683400..62153722.
  *   Display: BOE NT36523W dual-DSI video panel, 3-lane C-PHY
  *        (qcom,panel-cphy-mode; lanes 0/1/2), 1600x2560, 60/120 Hz,
  *        24 bpp; reset TLMM 75, TE TLMM 66, TP-CS TLMM 43;
  *        external single KTZ8866 backlight on qupv3_se5_i2c (0x994000)
  *        at I2C 0x11, hw-en TLMM 62, brightness range 10..2047,
  *        default 1600. Stock cont_splash_region is at 0x9c000000
- *        (0x2300000).
+ *        (0x2300000). Live cmdline selects the non-jw timing node
+ *        qcom,mdss_dsi_nt36523w_boe_b6_oslo_2560_1600_video and reports
+ *        physical 1600x2560 (logical 2560x1600), 120/60 Hz, density 330.
  *   Touch: Novatek NT36523 on qupv3_se14_spi (/soc/spi@880000),
  *        9.6 MHz, 32x50 TX/RX, IRQ TLMM 39, 1600x2560 coords
  *        (pen 4x6, 3200x5120). NOFLASH Host-Download + Incell TDDI:
  *        the touch firmware lives in SRAM and is coupled to panel
- *        reset/power, so do not reset the panel casually.
- *   GPU: Adreno 650 0x3d00000, GMU 0x3d6a000, GPU SMMU 0x3da0000.
+ *        reset/power, so do not reset the panel casually. Live SPI device
+ *        spi0.0 is bound to novatek,nf_nt36523; input event1/event3 report
+ *        1600x2560 touch and 3200x5120 pen ranges.
+ *   GPU: Adreno 650 0x3d00000, GMU 0x3d6a000 (GMU IRQ SPI 304/305),
+ *        GPU SMMU 0x3da0000, KGSL IRQ SPI 300. Live qfprom gpu_speed_bin = 2
+ *        -> Adreno650v3 max 670 MHz (670/587/525/490/441.6/400/305 MHz).
  *   Wireless: QCA6390 CNSS/Bluetooth, wlan-en TLMM 20, bt reset TLMM 21,
  *        sw-ctrl TLMM 124, PCIe perst TLMM 79 / wake TLMM 81; BT on
  *        qupv3_se6_4uart (/soc/qcom,qup_uart@998000).
@@ -58,15 +69,23 @@
     compatible = "oppo,opd2101", "qcom,kona", "qcom,sm8250";
 
     /*
-     * Single contiguous nominal range because UniXNU's ADT generator accepts
-     * exactly one enabled /memory range. The physical SM8250 memory map has
-     * reserved holes, which must be carried separately by UEFI/DarwinBoot.
-     * TODO(opd2101): measure /proc/iomem and /sys/firmware/fdt on this exact
-     * 8 GB SKU before finalizing owned RAM windows or flashing any image.
+     * UniXNU's Format 2 ADT generator accepts exactly ONE enabled contiguous
+     * /memory range. Live hardware FDT reports:
+     *   0x80000000 + 0x3bb00000  low bank (~0.933 GiB, full of bootloader,
+     *                            PIL, SMEM, splash and other reservations)
+     *   0xc0000000 + 0xc0000000  high bank part 1
+     *   0x180000000 + 0x100000000 high bank part 2 (contiguous with part 1)
+     * There is a 0x4500000 (69 MiB) gap: low bank ends at 0xbbb00000 and high
+     * bank starts at 0xc0000000. The two high ranges merge into one
+     * contiguous 7 GiB range [0xc0000000, 0x280000000), so only that range is
+     * exported to ADT. The low bank is intentionally not exported here;
+     * uefi-opd2101/DarwinBoot must still protect its reserved regions and may
+     * export free low DRAM separately (cf. j716f owned_memory_outside_ranges).
+     * owned_memory_size is left unset until the uefi-opd2101 memory map exists.
      */
-    memory@80000000 {
+    memory@c0000000 {
         device_type = "memory";
-        reg = <0x0 0x80000000 0x2 0x00000000>;
+        reg = <0x0 0xc0000000 0x1 0xc0000000>;
     };
 
     reserved-memory {

@@ -35,8 +35,9 @@
 
 ## 当前下一步
 
-1. 在实机只读采集 `/proc/iomem`、`/proc/meminfo`、live FDT、UFS/GPT 几何、`fastboot getvar`、当前槽位与固件/触控版本。
-2. 以 `uefi-j716f` 的架构为参照建立独立的 `uefi-opd2101`；重写 MemoryMapLib 为 OPD2101 布局，并实现 KTZ8866 / 双 DSI 面板初始化、DWC3、按键与交接。
-3. 核验 UniXNU 在 OPPO ABL 上接受的 boot image header 参数与 DTB overlay 注入方式，再填写 `[bootimg.image]` 和 `[userdata]`。
-4. 按 `docs/porting-plan.md` 逐阶段实现并记录证据。
+1. 以 `uefi-j716f` 的架构为参照建立独立的 `uefi-opd2101`：基于 live FDT 保留区重写 MemoryMapLib（高 bank `[0xc0000000,0x280000000)` + 低 bank 保留），先继承 ABL `cont_splash` GOP，不盲复位面板/TDDI，并实现按键、USB debug 与交接。
+2. 在用户明确确认后再重启到 Fastboot 采集 `fastboot getvar all`；在 `uefi-opd2101` 可构建后仅用 `fastboot boot` 验证 OPPO ABL 接受的 boot image 参数，再填写 `[bootimg.image]`。
+3. `[userdata]` 已按实机 GPT 填写（`first_lba=2683400`, `last_lba=62153722`, `lba_bytes=4096`）；Stage 2 再实现 ShengUfs 适配并验证只读 OS/SystemOS 窗口。
+4. 已盘点固件哈希（A650、QCA6390、NT36523 BOE、TFA98xx、VOOC）；驱动实现前仍需确认真实加载阶段、SMMU stream、DMA/电源时序。
+5. 按 `docs/porting-plan.md` 逐阶段实现并记录证据；实机采集摘要见 `docs/device-measurements.md`。
 

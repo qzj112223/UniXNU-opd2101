@@ -1,6 +1,8 @@
 # UniXNU Format 2 board description for OPPO Pad (OPD2101 / OP5223).
-# Static bring-up skeleton: hardware values come from the official Android 14
-# package and opened DTBs/DTBO; unmeasured runtime values stay explicit TODOs.
+# Bring-up skeleton: hardware values come from the official Android 14 package,
+# opened DTBs/DTBO and read-only measurements on this unlocked 8 GB + 256 GB
+# unit. Unmeasured runtime values (UEFI GOP, final MemoryMapLib, ABL boot-image
+# acceptance) stay explicit TODOs.
 schema_version = 2
 
 [board]
@@ -20,7 +22,8 @@ page_size = 4096
 [components]
 # Stage 1 only. Do not select Adreno740 (SM8550-only) or ShengNovatekTouch
 # (current catalog scope is NT36532/sheng). ShengUfs is reusable on SM8250
-# (alioth/j716f), but is deferred until storage bring-up and measured userdata.
+# (alioth/j716f); userdata geometry is now measured, but the component is still
+# deferred to the storage stage.
 include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
 
 [kernel]
@@ -58,18 +61,18 @@ packages = [
 DEVICE_MODEL = "opd2101"
 ENABLE_SECUREBOOT = "0"
 
-# [bootimg.image], [bootimg.dtb_node] and [userdata] are intentionally omitted:
+# [bootimg.image] and [bootimg.dtb_node] are intentionally omitted:
 # - Stock boot.img is 167,772,160 bytes (160 MiB), Android header v2, pagesize
-#   4096, with load addresses kernel 0x8000 / ramdisk 0x1000000 / tags 0x100 /
-#   dtb 0x1f00000. Those stock values are recorded evidence, but the exact
-#   UniXNU boot image contract accepted by OPPO ABL still requires a
+#   4096, with parsed stock offsets kernel 0x8000 / ramdisk 0x1000000 /
+#   tags 0x100 / dtb 0x1f00000. These stock values are recorded evidence, but
+#   the exact UniXNU boot image contract accepted by OPPO ABL still requires a
 #   `fastboot boot` verification before pinning [bootimg.image].
-# - A future UEFI DTB supplies the bootloader-visible splash/reservation map.
-# - OPD2101 userdata GPT first_lba/last_lba/lba_bytes have not been measured on
-#   this exact 256 GB unit. Never copy another SM8250 board's geometry.
+# - A future uefi-opd2101 DTB supplies the bootloader-visible splash and
+#   reserved-memory map. The live hardware FDT is not yet that firmware DTB.
 
 [bootimg]
-# OPPO OPD2101 boot_a/boot_b stock partition size observed in the official image.
+# Measured stock boot partition sde11 (GPT): LBA 79366..120325, 40,960 x 4096 B.
+# OPD2101 is non-A/B; there is no boot_a/boot_b suffix.
 max_image_bytes = 167772160
 
 [payload]
@@ -84,13 +87,23 @@ timeout = 3
 kernel_args = ["-v", "serial=3"]
 
 [payload.adt]
-# [payload.adt].chip_id is the Qualcomm kona msm-id identity written to
-# /chosen/chip-id by UniXNU for SM8250. The Apple iPad7,1 ApChipID (0x8011)
-# belongs to the inherited [ipsw] profile, not this field.
-chip_id = "0x164"
+# Format 2 uses this field for the Apple platform /chosen/chip-id derived from
+# the selected OS profile. ipados-17.7.11-21H461 (iPad7,1) has chip_id 32785 =
+# 0x8011, matching j716f. Do not put Qualcomm qcom,msm-id 0x164 here; that
+# value describes SM8250-AC kona hardware and lives in the hardware DTS.
+chip_id = "0x8011"
 unique_chip_id = "required"
-ipad_identity = true
+# Format 2 reads PSCI from the hardware DTS and ignores Format 1 options such
+# as ipad_identity; kept for parity with the Format 2 example/j716f config.
 psci_method = "smc"
+
+[userdata]
+# Measured OPD2101 LUN 0 (sda) GPT entry 11 "userdata" on this 256 GB unit:
+# LBA 2683400..62153722, 59,470,323 sectors x 4096 B = 243,590,443,008 B.
+# Recorded only; no storage driver is selected in Stage 1 and nothing is flashed.
+first_lba = 2683400
+last_lba = 62153722
+lba_bytes = 4096
 
 [package]
 # Official packaging script resolves this sibling checkout.

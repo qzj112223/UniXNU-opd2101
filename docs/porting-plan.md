@@ -10,20 +10,37 @@
 - [x] 官方内核版本 4.19.157 与 IKCONFIG 提取
 - [x] 建立 Format 2 仓库、Stage 1 defconfig、DTS 骨架与 14 区域 `porting.toml`
 - [x] 运行端口记录检查、TOML 编写与工具静态校验
-- [ ] 实机只读采集 `iomem`、FDT、GPT/UFS、版本、`fastboot getvar`
-- [ ] 最终填充 `[userdata]` 与 `[bootimg.image]`
+- [x] 实机只读采集 `/proc/iomem`、`/proc/cmdline`、live FDT、GPT/UFS 六 LUN、soc0/GPU/显示/输入/SPI/I²C 运行态（经 KernelSU root，仅 ADB 只读）
+- [x] 固件文件盘点与 SHA-256（A650、QCA6390、NT36523 BOE、TFA98xx、VOOC）
+- [x] 最终填充 `[userdata]`（`first_lba=2683400`, `last_lba=62153722`, `lba_bytes=4096`）
+- [x] 修正 `[payload.adt].chip_id` 为 profile 的 Apple T8011 `0x8011`（`0x164` 只作硬件 `qcom,msm-id`）
+- [ ] Fastboot `getvar all`（设备处于 ADB，未擅自重启到 Fastboot）
+- [ ] 最终填充 `[bootimg.image]`（待 `uefi-opd2101` 与 `fastboot boot` 验证 OPPO ABL 接受性）
 
-### 需要的只读采集
+### 已完成的只读采集（摘要）
 
-在 Android 侧（能执行 `adb` 时）：
+采集时设备为 `OPD2101_16.0.10.600_OrenjiNeko(CN01)` / Android 16 / `4.19.325-BakaKernelOPlusLTS` + KernelSU（不是官方 ColorOS 14 原厂运行态）。原始文件位于仓库外 `D:\macos\porting\opd2101\evidence\device\root\`；摘要见 [`device-measurements.md`](device-measurements.md)。
+
+关键结果：
+
+- live `/memory`：低 bank `0x80000000+0x3bb00000`，高 bank `0xc0000000+0xc0000000` 与 `0x180000000+0x100000000`（连续 7 GiB，至 `0x280000000`）；DTS 只导出连续高 bank 给单 range ADT 生成器。
+- `/proc/iomem` System RAM 总计 `0x1e3830000`（7.554871 GiB），运行态嵌套 reserved 并集 `0x26af9000`（0.604465 GiB）；`cont_splash`/`disp_rdump` 重叠、`kboot` 2 MiB、`ramoops` 4 MiB 已确认。
+- GPT：6 LUN、4096 B 逻辑/物理块；`boot=sde11` 160 MiB，`dtbo=sde19` 24 MiB，`userdata=sda11` LBA `2683400..62153722`（243,590,443,008 B）；无 `_a/_b` 槽位。
+- 面板实际 timing：`qcom,mdss_dsi_nt36523w_boe_b6_oslo_2560_1600_video`（非 `jw`），1600×2560，60/120 Hz；GPU speed-bin 实测 2，Adreno650v3 最高 670 MHz。
+- SPI 触控 `spi0.0 = novatek,nf_nt36523` 正常绑定；I²C 2×4 个 TFA98xx、KTZ8866、SC8547、pencil-wireless 充电均枚举到且绑定驱动；`iris5` 有节点但无 driver。
+
+### 仍需采集/验证
 
 ```sh
-adb shell 'cat /proc/meminfo; echo ---; cat /proc/iomem; echo ---; cat /proc/cmdline'
-adb shell 'ls -l /sys/firmware/fdt; ls -l /sys/class/block; for b in /sys/class/block/sd*; do echo $b; cat $b/start $b/size; done'
-adb shell 'getprop | grep -E "ro.product|ro.boot|ro.build|ro.hardware|vendor"'
+# 以下均需用户确认后再执行，不得擅自重启或刷写
+adb reboot bootloader   # 仅确认后
+fastboot getvar all     # 只读
 ```
 
-若需要读取 raw GPT/UFS LUN/UDEV 或固件分区，需 root；否则可从官方包提取分区表与 bootloader 提供的信息交叉确认。**`fastboot getvar all` 只读，但在无 Fastboot 设备时等待会卡住，应加超时。**
+- UEFI GOP 基址/stride/像素格式（需 `uefi-opd2101` 实机输出）
+- 完整开机早期 dmesg/pstore（当前 `/sys/fs/pstore` 为空，dmesg 仅环缓冲后段）
+- NT36523 运行固件版本与 Host-Download 握手细节
+- OPPO ABL 对 UniXNU boot image 的实际接受性
 
 ## 阶段 1：`uefi-opd2101` 最小固件（计划）
 

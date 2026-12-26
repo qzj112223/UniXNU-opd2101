@@ -13,22 +13,79 @@
 # dtbo.img | D:\mCloudDownload\14.1801\firmware-update\dtbo.img | bc02420d69f070c32689bd30855aae402479ef5b3bd8f0d9d6cea2a326fa4e63 | analysis-only (37 overlays; entry 31 is OP5223)
 
 # ---------------------------------------------------------------------------
-# 待从官方包/实机提取并填入真实 SHA-256
+# 实机只读盘点（2026-12-26，ADB + KernelSU root；当前系统为
+# OPD2101_16.0.10.600_OrenjiNeko(CN01) / Android 16 / BakaKernelOPlusLTS）。
+# 仅记录路径与 SHA-256；未从设备拉取二进制。固件版本/加载阶段仍需在驱动
+# 实现前逐一核验，不能因为同名就直接复用到其他项目或面板方案。
 # ---------------------------------------------------------------------------
 
-# TODO(opd2101): QCA6390 Wi-Fi/BT 固件与板级 BDF/校准数据（由 cnss/ath11k 与蓝牙消费者使用）
-#   - 期望在官方 vendor/firmware_mnt/image 或 vendor 分区确认实际文件名；
-#   - 不凭其他 SM8250 机型猜测 OPPO BDF 文件名或 hash。
-#
-# TODO(opd2101): Adreno 650 固件与 GMU 固件（a650 系列；由 UEFI/GPU 驱动加载）
-#   - 文件名、加载阶段和哈希须由官方包 / 实机核验。
-#
-# TODO(opd2101): Novatek NT36523 触控固件与配置
-#   - dtbo#31 fragment58 含 firmware-data 数组；还需确认运行时的实际固件文件名/版本与 SPI 控制器。
-#
-# TODO(opd2101): OPPO KTZ8866 背光、TFA98xx 音频和 PMIC/充电初始化数据
-#   - 优先从 OPPO 官方开源内核/内核二进制提取参数；确认哪些是固件、哪些是驱动常量。
-#
-# TODO(opd2101): UFS / ADSP / SLPI / CDSP 等平台镜像（仅当对应阶段实现后）
-#   - 从本机官方包对应分区提取并逐个记录 SHA-256。
+# --- Adreno 650 / GMU / ZAP（/vendor/firmware）---
+/vendor/firmware/a650_gmu.bin | device:/vendor/firmware/a650_gmu.bin | df79fa8482fcc7587bb239b9c9e2b24bce4729893b990fe3f82b30da8175b01c | GPU GMU（待 GPU 阶段）
+/vendor/firmware/a650_sqe.fw | device:/vendor/firmware/a650_sqe.fw | b4c27420fd6a5c6b511b254cc0fad8cdd40eea38ceb3418f895a1084f4460487 | GPU SQE（待 GPU 阶段）
+/vendor/firmware/a650_zap.b00 | device:/vendor/firmware/a650_zap.b00 | ec9b9d5a67456384809624b14a00d15d36297e5f2e75728504cd872bc95e0947 | GPU ZAP（待 GPU 阶段）
+/vendor/firmware/a650_zap.b01 | device:/vendor/firmware/a650_zap.b01 | d3bd452804376c90413e37eb2230ef6100932ead95bb78c8e31348c212d8b661 | GPU ZAP（待 GPU 阶段）
+/vendor/firmware/a650_zap.b02 | device:/vendor/firmware/a650_zap.b02 | a415e5452fa8f597670a6e51010e97bfabca7d20fbce8044caed64d9d5873113 | GPU ZAP（待 GPU 阶段）
+/vendor/firmware/a650_zap.elf | device:/vendor/firmware/a650_zap.elf | d3115c5797c9a4a7ec218eb4f4809b59fcd83292b3b5f9d9cf00f2bd956571a6 | GPU ZAP（待 GPU 阶段）
+/vendor/firmware/a650_zap.mdt | device:/vendor/firmware/a650_zap.mdt | c3e9247bfbc19062c22189b9cad0032169189cf16b7e6169fc79d3e6481ab211 | GPU ZAP（待 GPU 阶段）
+
+# --- QCA6390 Wi-Fi/BT 固件与板级数据（/vendor/firmware_mnt/image/qca6390）---
+/vendor/firmware_mnt/image/qca6390/bdwlan.elf | device:/vendor/firmware_mnt/image/qca6390/bdwlan.elf | 7fdcdadb0b12b5e7e8cc5b71a7b429ed02aaf8d65edabcec2a97ad49db95e251 | QCA6390 BDF（57,932 B）
+/vendor/firmware_mnt/image/qca6390/bdwlan.e01 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e01 | ece8b13a97df34bb8d25f496ccc3379d80199dbbf2fd984a72ec1288b3bc88f9 | QCA6390 BDF 变体 e01
+/vendor/firmware_mnt/image/qca6390/bdwlan.e02 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e02 | cc2012a6baa43d53c707e5e00f17a80404ffc5ab2092fb8e9a995b7f7f87b454 | QCA6390 BDF 变体 e02
+/vendor/firmware_mnt/image/qca6390/bdwlan.e03 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e03 | 3e20511ffa8f10ce7ae0fdb073559620877bcec98399717741f2b0f4377f775f | QCA6390 BDF 变体 e03
+/vendor/firmware_mnt/image/qca6390/bdwlan.e04 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e04 | 36ddb2b040ceaee8fb1586a4d8f54ae8566f03512cad8cad1509a7ab9dd3ef7c | QCA6390 BDF 变体 e04
+/vendor/firmware_mnt/image/qca6390/bdwlan.e05 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e05 | 3fba9c6c2f70b80231c38c827f4d3743670dc893734157f8085cf4251d5aad78 | QCA6390 BDF 变体 e05
+/vendor/firmware_mnt/image/qca6390/bdwlan.e06 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e06 | 51a691f09ca3258490b32f8df3a4abe22fe2be607cd017d7522420590a20e3fd | QCA6390 BDF 变体 e06
+/vendor/firmware_mnt/image/qca6390/bdwlan.e07 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e07 | b211193390a6ca521756caaff913122b46324581949181ad9b539df2ba51dd93 | QCA6390 BDF 变体 e07
+/vendor/firmware_mnt/image/qca6390/bdwlan.e08 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e08 | 0493adc6725345055ea70f3defb1d0223f1a1cc0edcceca4d625b63015bf3703 | QCA6390 BDF 变体 e08
+/vendor/firmware_mnt/image/qca6390/bdwlan.e09 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e09 | 3267dd45ea26f1442cd4369515624542fca5420ff27300df357648314f38e503 | QCA6390 BDF 变体 e09
+/vendor/firmware_mnt/image/qca6390/bdwlan.e0a | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e0a | 72a4a1c3d1bd26c0f5dfa1ae82e5a51b96c77147d1f0ff0348668a1de07fb29f | QCA6390 BDF 变体 e0a
+/vendor/firmware_mnt/image/qca6390/bdwlan.e0b | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e0b | 2b17d63ae6842015d6f8e295132d2e66f49beeaf77450fa103159360bc9e8956 | QCA6390 BDF 变体 e0b
+/vendor/firmware_mnt/image/qca6390/bdwlan.e0c | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e0c | a242ee02470e98ef314e38959bf2b31cf16f6c1e7a574c1dc68bcc4ca871c0c6 | QCA6390 BDF 变体 e0c
+/vendor/firmware_mnt/image/qca6390/bdwlan.e0d | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e0d | 6bc1f114198daaba943dc35d5e367f592e8cfe7af9b84553ed25e39d74c16f1d | QCA6390 BDF 变体 e0d
+/vendor/firmware_mnt/image/qca6390/bdwlan.e0e | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e0e | 99cd673db89a0ca5c0c2e4a72e4cf69905ca354b5e601d76529fa9c67879dc36 | QCA6390 BDF 变体 e0e
+/vendor/firmware_mnt/image/qca6390/bdwlan.e0f | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e0f | 52401aace16874d68862b9e7d8efa36a4fe42d4f15f716cfaf0c3086b0623067 | QCA6390 BDF 变体 e0f
+/vendor/firmware_mnt/image/qca6390/bdwlan.e10 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e10 | ba0f24e6e2228df04e0b223dc70c3954be202f52d64508ed6b4ee2d7f3f68016 | QCA6390 BDF 变体 e10
+/vendor/firmware_mnt/image/qca6390/bdwlan.e11 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e11 | c6ddcb0d826733394ed18634ecdd579e437243847accb0c36a87da7654210326 | QCA6390 BDF 变体 e11
+/vendor/firmware_mnt/image/qca6390/bdwlan.e12 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e12 | b443f3d2446060b07b68b5f65b02f0db46575eb572fd85f8439bbfcf4593234e | QCA6390 BDF 变体 e12
+/vendor/firmware_mnt/image/qca6390/bdwlan.e13 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e13 | 996710d49abbbe3e1864e1feea66b915f248f350ff79a59d01af8c38aad1e0f0 | QCA6390 BDF 变体 e13
+/vendor/firmware_mnt/image/qca6390/bdwlan.e14 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e14 | 5f783f6fdb1664f57f69dc9487191beedaa514cd1d2dafd1dc1cde2aa12dfc31 | QCA6390 BDF 变体 e14
+/vendor/firmware_mnt/image/qca6390/bdwlan.e15 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e15 | 7b41dd9d730eeb49c04b0e2777916475b5c5d6148b3b706ac07c7b1400ddde62 | QCA6390 BDF 变体 e15
+/vendor/firmware_mnt/image/qca6390/bdwlan.e16 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e16 | ebdceb0cd1cc6b4cd307bbdfc8253f09c8be52a87aaa439428c8f1edeb96e1db | QCA6390 BDF 变体 e16
+/vendor/firmware_mnt/image/qca6390/bdwlan.e17 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e17 | 02a961c296bae0b4173255d73d75d41c0f89e1cac1bd3e290195f451eab8b197 | QCA6390 BDF 变体 e17
+/vendor/firmware_mnt/image/qca6390/bdwlan.e18 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e18 | 956542143b2349998f689f7cedc7f64a5c6cc1f56a517293a1453f4da1675932 | QCA6390 BDF 变体 e18
+/vendor/firmware_mnt/image/qca6390/bdwlan.e19 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e19 | b43f6ee0d8888c85c08b11a51b962e8feecb80c55368e27b2fe19b6fa96aaa23 | QCA6390 BDF 变体 e19
+/vendor/firmware_mnt/image/qca6390/bdwlan.e1a | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e1a | 6be87e02b324cba542a061b8a8b3869f57392b66995b9ec9e7e5f2b396167937 | QCA6390 BDF 变体 e1a
+/vendor/firmware_mnt/image/qca6390/bdwlan.e25 | device:/vendor/firmware_mnt/image/qca6390/bdwlan.e25 | 59bc26cec1107c50a053b730821e66c0ef16a7fdb0d5af774979b679c189b800 | QCA6390 BDF 变体 e25
+/vendor/firmware_mnt/image/qca6390/Data.msc | device:/vendor/firmware_mnt/image/qca6390/Data.msc | bb051ae0bf81cf7710f627263c4f8f9db063eec897aa5fff828c232782bb1925 | QCA6390 配套文件（待确认加载阶段）
+/vendor/firmware_mnt/image/qca6390/amss20.bin | device:/vendor/firmware_mnt/image/qca6390/amss20.bin | 3f2ff031154683711625e52c115c757f5afff12a610a3b252faa48ad1dd19713 | QCA6390 配套文件（待确认加载阶段）
+/vendor/firmware_mnt/image/qca6390/m3.bin | device:/vendor/firmware_mnt/image/qca6390/m3.bin | ffde756249606a38a34474f0a18d023c15e5d44953f77c6adcd28d2a8842bd49 | QCA6390 配套文件（待确认加载阶段）
+/vendor/etc/wifi/qca6390/WCNSS_qcom_cfg.ini | device:/vendor/etc/wifi/qca6390/WCNSS_qcom_cfg.ini | 04877f4ba2e6fac41db7f9b8662644bbb28da69134c29d8228a3b5f7d053b7c3 | QCA6390 配置（/vendor/firmware/wlan/... 为符号链接）
+
+# 注意：wlan_mac.bin 指向 /mnt/vendor/persist/qca6390/wlan_mac.bin，是每机校准/MAC 数据，
+# 不属于可分发固件，不得复制到其他设备或提交到仓库。
+
+# --- Novatek NT36523 BOE 触控固件（/odm/firmware/tp/21027，项目号 21027）---
+/odm/firmware/tp/21027/FW_NT36523_BOE.bin | device:/odm/firmware/tp/21027/FW_NT36523_BOE.bin | 97d25a6ff6ac413c8d3b7ea46dd3f88398b6833db80906aed5c100f141d75674 | NT36523 BOE（200,912 B，待触控阶段核验版本）
+/odm/firmware/tp/21027/FW_NT36523_BOE_FAE.bin | device:/odm/firmware/tp/21027/FW_NT36523_BOE_FAE.bin | 681651e03f9da283181020e1832b6ecee45fbd53180b385d6e9e241684cc4194 | NT36523 BOE FAE（200,704 B）
+/odm/firmware/tp/21027/FW_NT36523_BOE_TEST.bin | device:/odm/firmware/tp/21027/FW_NT36523_BOE_TEST.bin | 5da98df32a97257c1bc905c611ff8d07eebf7b8ee2ff18e856a7dba4810544e2 | NT36523 BOE TEST（200,704 B）
+/odm/firmware/tp/21027/LIMIT_NT36523_BOE.img | device:/odm/firmware/tp/21027/LIMIT_NT36523_BOE.img | 3f5a35b17745059e3348f1322d48785fda118cc536c13fb1ad79a9666dd42065 | NT36523 BOE 限制参数（121,612 B）
+
+# 同目录存在 FW_S6SY792_SAMSUNG*.bin / LIMIT_S6SY792_SAMSUNG.img，属另一种面板方案；
+# live cmdline 选择 BOE NT36523W，不应使用 Samsung 固件。
+
+# --- 音频与充电固件/配置（/odm/firmware）---
+/odm/firmware/tfa98xx.cnt | device:/odm/firmware/tfa98xx.cnt | ee815215caa1a28c75edabccfe436bb9a4c45d2fe062cb6bae50c6c4039360d1 | 4x TFA98xx 配置文件（5,127 B，待音频阶段）
+/odm/firmware/fastchg/21027/oplus_vooc_fw_rt5125.bin | device:/odm/firmware/fastchg/21027/oplus_vooc_fw_rt5125.bin | 96c518855e9cc7940776970fb05827244962501241451d6ee7de40b6bd1847c7 | VOOC/充电固件（11,240 B，待电源阶段）
+/odm/firmware/fastchg/21027/charging_thermal_config_default.txt | device:/odm/firmware/fastchg/21027/charging_thermal_config_default.txt | 746739e6923a69af7329fcff92bd50aa6097c1fa8352a3b6765d62aacf1b9e4a | 21027 充电热配置（746 B）
+
+# ---------------------------------------------------------------------------
+# 待后续阶段核验/提取
+# ---------------------------------------------------------------------------
+
+# TODO(opd2101): QCA6390 各 bdwlan 变体的选择规则、SMMU stream IDs、PCIe/MHI/BHIe 与 BT UART 初始化仍需 OPPO 内核核对。
+# TODO(opd2101): A650/GMU/ZAP 固件的实际加载阶段与 SMMU stream 仍需在 GPU 驱动实现时核对。
+# TODO(opd2101): NT36523 运行固件版本与 Host-Download 握手细节。
+# TODO(opd2101): KTZ8866、TFA98xx、SC8547/PM8150B 初始化参数及 WCD938x/Bolero 实际走线；需 OPPO 内核或反汇编确认。
+# TODO(opd2101): UFS / ADSP / SLPI / CDSP 等平台镜像（仅当对应阶段实现后），逐个记录 SHA-256。
 
