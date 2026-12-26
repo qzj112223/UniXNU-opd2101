@@ -88,9 +88,9 @@ size_mib = 40
 loader = "firmware"
 title = "OPD2101 iPadOS 17 bring-up"
 timeout = 3
-# Minimal diagnostics for the first serial/video bring-up; hardware probes are
-# added only together with their implementing component/script.
-kernel_args = ["-v", "serial=3"]
+# Minimal diagnostics for the first serial/video bring-up; kt_fixed_zones=120
+# avoids the kalloc.c:1779 assertion (n_zones_sig + n_zones_type + 1 <= 32).
+kernel_args = ["-v", "serial=3", "kt_fixed_zones=120"]
 
 [payload.adt]
 # Format 2 uses this field for the Apple platform /chosen/chip-id derived from
