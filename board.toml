@@ -120,6 +120,7 @@ trust_cache_sha256 = [
 ]
 
 [payload.adt]
+root_match_volume_uuid = "04769D26-2CA0-4825-B443-E2E5F88300F2"
 # Format 2 uses this field for the Apple platform /chosen/chip-id derived from
 # the selected OS profile. ipados-17.7.11-21H461 (iPad7,1) has chip_id 32785 =
 # 0x8011, matching j716f. Do not put Qualcomm qcom,msm-id 0x164 here; that
@@ -137,6 +138,7 @@ owned_memory_size = 0x20000000
 sleep-disabled = 1
 # No Apple PMGR or SEP: report a virtual platform so AMFI does not wait for ApplePMGRNub.
 vmm-present = 1
+"kern.maxvnodes" = 70656
 
 [adt.chosen.u32]
 # SM8250 has no Apple CTRR hardware.
