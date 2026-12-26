@@ -1,44 +1,307 @@
 #!/usr/bin/env python3
-"""Rebuild libShengUfs.a with -DNATIVE_UFS_PROBE_ONLY=1 (read-only controller probe)."""
+"""Build full ShengUfs libShengUfs.a with late-bound IOBlockStorageDevice targeting sda12 'unixnu'."""
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
-import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'build/sheng-ufs'
 CMD_JSON = OUT / 'compile-command.json'
-OBJ = OUT / 'NativeUfs.o'
 ARCHIVE = OUT / 'libShengUfs.a'
+WORK = OUT / 'opd2101-work'
+INC = WORK / 'inc'
+DEFAULT_CWD = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT'
+
+
+def find_single_dir(candidates):
+    for p in candidates:
+        if p.is_dir():
+            return p
+    raise SystemExit(f'None of the expected directories exist: {candidates}')
+
+
+def strip_source_and_output(args):
+    """Return compiler flags with -o <out>, input .cpp, and probe/verified defines removed."""
+    cleaned = []
+    skip_next = False
+    for a in args:
+        if skip_next:
+            skip_next = False
+            continue
+        if a == '-o':
+            skip_next = True
+            continue
+        if a.endswith('.cpp') or a.endswith('.o'):
+            continue
+        if a in (
+            '-DNATIVE_VERIFIED_BLOCK=1',
+            '-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1',
+            '-DNATIVE_UFS_PROBE_ONLY=1',
+        ):
+            continue
+        cleaned.append(a)
+    return cleaned
+
+
+def resolve_tool(name):
+    for candidate in (f'/opt/unixnu-linux/llvm/bin/{name}', shutil.which(name)):
+        if candidate and Path(candidate).is_file():
+            return str(candidate)
+    raise SystemExit(f'Tool not found: {name}')
+
+
+def make_late_macho(in_path: Path, out_path: Path, init_sym: str) -> None:
+    """Disable __DATA,__mod_init_func auto-run and globalize init_sym in a Mach-O 64 object."""
+    data = bytearray(in_path.read_bytes())
+    magic, _, _, _, ncmds, _, _, _ = struct.unpack_from('<IIIIIIII', data, 0)
+    if magic != 0xFEEDFACF:
+        raise SystemExit(f'Expected 64-bit Mach-O in {in_path}, got magic {magic:#x}')
+    pos = 32
+    found_sect = False
+    found_sym = False
+    for _ in range(ncmds):
+        cmd, cmdsize = struct.unpack_from('<II', data, pos)
+        if cmd == 0x19:  # LC_SEGMENT_64
+            nsects = struct.unpack_from('<I', data, pos + 64)[0]
+            spos = pos + 72
+            for _ in range(nsects):
+                sectname = bytes(data[spos:spos + 16]).split(b'\x00', 1)[0]
+                segname = bytes(data[spos + 16:spos + 32]).split(b'\x00', 1)[0]
+                if sectname == b'__mod_init_func' and segname == b'__DATA':
+                    data[spos:spos + 16] = b'__opd_init_func\x00'
+                    flags = struct.unpack_from('<I', data, spos + 64)[0]
+                    struct.pack_into('<I', data, spos + 64, flags & ~0xFF)
+                    found_sect = True
+                spos += 80
+        elif cmd == 0x2:  # LC_SYMTAB
+            symoff, nsyms, stroff, _ = struct.unpack_from('<IIII', data, pos + 8)
+            target = init_sym.encode('ascii')
+            for i in range(nsyms):
+                epos = symoff + i * 16
+                strx, n_type = struct.unpack_from('<IB', data, epos)
+                if strx:
+                    end = data.index(b'\x00', stroff + strx)
+                    if bytes(data[stroff + strx:end]) == target:
+                        data[epos + 4] = n_type | 0x01  # N_EXT
+                        found_sym = True
+        pos += cmdsize
+    if not found_sect:
+        raise SystemExit(f'__DATA,__mod_init_func not found in {in_path}')
+    if not found_sym:
+        raise SystemExit(f'{init_sym} not found in {in_path}')
+    out_path.write_bytes(data)
 
 
 def main() -> int:
     if not CMD_JSON.is_file():
         raise SystemExit(f'Missing {CMD_JSON}; run component:ShengUfs first')
     record = json.loads(CMD_JSON.read_text(encoding='utf-8'))
-    args = list(record['arguments']) if isinstance(record, dict) and 'arguments' in record else list(record)
-    args = [a for a in args if a not in ('-DNATIVE_VERIFIED_BLOCK=1', '-DNATIVE_VERIFIED_BLOCK_MULTI_POLICY=1')]
-    if '-DNATIVE_UFS_PROBE_ONLY=1' not in args:
-        # Insert after compiler executable.
-        args.insert(1, '-DNATIVE_UFS_PROBE_ONLY=1')
+    raw_args = list(record['arguments']) if isinstance(record, dict) and 'arguments' in record else list(record)
     cwd = (record.get('cwd') or record.get('directory')) if isinstance(record, dict) else None
     if not cwd:
-        cwd = str(ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT')
-    subprocess.run(args, cwd=cwd, check=True)
+        cwd = str(DEFAULT_CWD)
+
+    # Locate upstream NativeUfs and IOStorageFamily sources without touching them.
+    feeds_root = ROOT.parents[3] / 'feeds'
+    native_ufs_dir = ROOT / 'drivers/ShengUfs'
+    if not (native_ufs_dir / 'NativeUfs.cpp').is_file():
+        matches = sorted(feeds_root.glob('NativeUfs*'))
+        native_ufs_dir = find_single_dir(matches)
+    iostorage_dir = find_single_dir(sorted(feeds_root.glob('IOStorageFamily*')))
+
+    # Ensure storage headers exist.
+    storage_hdr = ROOT / 'build/storage-abi/include/IOKit/storage/IOBlockStorageDevice.h'
+    if not storage_hdr.is_file():
+        prep = ROOT / 'scripts/prepare-storage-headers.py'
+        if prep.is_file():
+            subprocess.run(['python3', str(prep)], cwd=str(ROOT), check=True)
+        if not storage_hdr.is_file():
+            raise SystemExit(f'Missing storage header: {storage_hdr}')
+
+    WORK.mkdir(parents=True, exist_ok=True)
+    INC.mkdir(parents=True, exist_ok=True)
+
+    # 1. Local RootLayout.h override: target GPT partition "unixnu" (sda12), never Android "userdata" (sda11).
+    root_layout_src = (native_ufs_dir / 'RootLayout.h').read_text(encoding='utf-8')
+    old_wanted = 'static const char wanted[] = "userdata";'
+    if root_layout_src.count(old_wanted) != 1:
+        raise SystemExit('Expected exactly one wanted[] = "userdata" in RootLayout.h')
+    (INC / 'RootLayout.h').write_text(
+        root_layout_src.replace(old_wanted, 'static const char wanted[] = "unixnu";', 1),
+        encoding='utf-8',
+    )
+
+    # 2. Late-bound IOBlockStorageDevice.cpp registered as "UniXNUBlockStorageDevice".
+    iobd_src = (iostorage_dir / 'IOBlockStorageDevice.cpp').read_text(encoding='utf-8')
+    macro = 'OSDefineMetaClassAndAbstractStructors(IOBlockStorageDevice,IOService)'
+    if iobd_src.count(macro) != 1:
+        raise SystemExit('Pinned IOBlockStorageDevice registration macro changed')
+    iobd_patched = iobd_src.replace(
+        macro,
+        '''
+extern "C" const OSMetaClass *opd2101_storage_parent(void);
+OSDefineMetaClassWithInit(IOBlockStorageDevice, IOService, )
+IOBlockStorageDevice::MetaClass::MetaClass()
+    : OSMetaClass("UniXNUBlockStorageDevice", opd2101_storage_parent(), sizeof(IOBlockStorageDevice)) {}
+OSDefineAbstractStructors(IOBlockStorageDevice, IOService)
+OSDefineOperatorMethods(IOBlockStorageDevice)
+''',
+        1,
+    )
+    iobd_cpp = WORK / 'IOBlockStorageDevice.cpp'
+    iobd_cpp.write_text(iobd_patched, encoding='utf-8')
+
+    # 3. NativeUfsCore.cpp: rename class NativeUfs -> NativeUfsCore so NativeUfsEntry owns the personality name.
+    ufs_src = (native_ufs_dir / 'NativeUfs.cpp').read_text(encoding='utf-8')
+    replacements = [
+        ('class NativeUfs : public IOService', 'class NativeUfsCore : public IOService'),
+        ('OSDeclareDefaultStructors (NativeUfs)', 'OSDeclareDefaultStructors (NativeUfsCore)'),
+        ('OSDefineMetaClassAndStructors (NativeUfs, IOService)', 'OSDefineMetaClassAndStructors (NativeUfsCore, IOService)'),
+        ('NativeUfs::', 'NativeUfsCore::'),
+        ('NativeUfs *', 'NativeUfsCore *'),
+        # Avoid direct link dependency on IOMedia::metaClass (only used inside unused whole-userdata helper).
+        ('while (IOMedia *media = OSDynamicCast (IOMedia, iterator->getNextObject ())) {',
+         'while (IOService *media = OSDynamicCast (IOService, iterator->getNextObject ())) {'),
+        ('while (IOMedia *media = OSDynamicCast (IOMedia, verify->getNextObject ())) {',
+         'while (IOService *media = OSDynamicCast (IOService, verify->getNextObject ())) {'),
+        ('!media->isWhole ()', 'media->getProperty ("Whole") != kOSBooleanTrue'),
+    ]
+    for old, new in replacements:
+        if old not in ufs_src:
+            raise SystemExit(f'Missing expected token in NativeUfs.cpp: {old}')
+        ufs_src = ufs_src.replace(old, new)
+    ufs_cpp = WORK / 'NativeUfsCore.cpp'
+    ufs_cpp.write_text(ufs_src, encoding='utf-8')
+
+    # 4. NativeUfsEntry.cpp: match KernelConfigTables "NativeUfs", load IOStorageFamily, late-register classes, start core.
+    entry_cpp = WORK / 'NativeUfsEntry.cpp'
+    entry_cpp.write_text(
+        '''// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
+#include <libkern/OSKextLib.h>
+#include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSSymbol.h>
+#include <libkern/libkern.h>
+#include <mach/kmod.h>
+
+extern kmod_info_t g_kernel_kmod_info;
+extern "C" void opd2101_iobd_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
+extern "C" void opd2101_ufs_core_init(void) __asm__("__GLOBAL__sub_I_NativeUfsCore.cpp");
+extern "C" __attribute__((weak)) void boot_progress_poll(void) {}
+
+static const OSMetaClass *g_storage_parent = nullptr;
+static bool g_started = false;
+
+extern "C" const OSMetaClass *opd2101_storage_parent(void) {
+    return g_storage_parent;
+}
+
+class NativeUfs : public IOService {
+    OSDeclareDefaultStructors(NativeUfs)
+public:
+    bool start(IOService *provider) override;
+};
+
+OSDefineMetaClassAndStructors(NativeUfs, IOService)
+
+bool NativeUfs::start(IOService *provider) {
+    if (!IOService::start(provider)) {
+        return false;
+    }
+    if (!OSDynamicCast(IOPlatformExpertDevice, provider)) {
+        return false;
+    }
+    if (g_started) {
+        return true;
+    }
+    g_started = true;
+
+    OSReturn kret = OSKextLoadKextWithIdentifier("com.apple.iokit.IOStorageFamily");
+    IOLog("NativeUfsEntry: IOStorageFamily load=%d\\n", static_cast<int>(kret));
+    if (kret != kOSReturnSuccess) {
+        return false;
+    }
+
+    const OSSymbol *sym = OSSymbol::withCString("IOBlockStorageDevice");
+    g_storage_parent = sym ? OSMetaClass::getMetaClassWithName(sym) : nullptr;
+    if (sym) {
+        sym->release();
+    }
+    if (!g_storage_parent) {
+        IOLog("NativeUfsEntry: IOBlockStorageDevice metaclass not found\\n");
+        return false;
+    }
+    IOLog("NativeUfsEntry: IOBlockStorageDevice size=%u\\n", g_storage_parent->getClassSize());
+
+    void *mod_handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!mod_handle) {
+        IOLog("NativeUfsEntry: preModLoad failed\\n");
+        return false;
+    }
+    opd2101_iobd_init();
+    opd2101_ufs_core_init();
+    OSReturn post = OSMetaClass::postModLoad(mod_handle);
+    IOLog("NativeUfsEntry: postModLoad=%d\\n", static_cast<int>(post));
+    if (post != kOSReturnSuccess) {
+        return false;
+    }
+
+    IOService *core = OSDynamicCast(IOService, OSMetaClass::allocClassWithName("NativeUfsCore"));
+    if (!core) {
+        IOLog("NativeUfsEntry: allocClassWithName(NativeUfsCore) failed\\n");
+        return false;
+    }
+    bool ok = core->init(nullptr) && core->attach(provider) && core->start(provider);
+    IOLog("NativeUfsEntry: NativeUfsCore start=%d\\n", ok ? 1 : 0);
+    return ok;
+}
+''',
+        encoding='utf-8',
+    )
+
+    base_flags = strip_source_and_output(raw_args)
+    cc = base_flags[0]
+    common_flags = base_flags[1:]
+    ar = resolve_tool('llvm-ar')
+    nm = resolve_tool('llvm-nm')
+
+    def compile_one(src_path, obj_path, extra_flags):
+        cmd = [cc, '-xc++', str(src_path), '-o', str(obj_path), *common_flags, *extra_flags]
+        subprocess.run(cmd, cwd=cwd, check=True)
+
+    # Compile IOBlockStorageDevice.cpp -> late object
+    iobd_o = WORK / 'IOBlockStorageDevice.o'
+    iobd_late = WORK / 'IOBlockStorageDevice.late.o'
+    compile_one(iobd_cpp, iobd_o, ['-Wno-error', '-I', str(iostorage_dir)])
+    make_late_macho(iobd_o, iobd_late, '__GLOBAL__sub_I_IOBlockStorageDevice.cpp')
+
+    # Compile NativeUfsCore.cpp -> late object (local inc/ BEFORE upstream dir so RootLayout.h wins)
+    ufs_o = WORK / 'NativeUfsCore.o'
+    ufs_late = WORK / 'NativeUfsCore.late.o'
+    compile_one(
+        ufs_cpp,
+        ufs_o,
+        ['-I', str(INC), '-I', str(native_ufs_dir), '-Wno-error'],
+    )
+    make_late_macho(ufs_o, ufs_late, '__GLOBAL__sub_I_NativeUfsCore.cpp')
+
+    # Compile NativeUfsEntry.cpp -> regular object
+    entry_o = WORK / 'NativeUfsEntry.o'
+    compile_one(entry_cpp, entry_o, ['-Wno-error'])
+
     if ARCHIVE.exists():
         ARCHIVE.unlink()
-    ar = shutil.which('llvm-ar') or shutil.which('ar')
-    if not ar:
-        raise SystemExit('Neither llvm-ar nor ar found on PATH')
-    subprocess.run([ar, 'rcs', str(ARCHIVE), str(OBJ)], check=True)
-    nm = shutil.which('llvm-nm') or shutil.which('nm')
-    if nm:
-        undef = subprocess.check_output([nm, '-u', str(OBJ)], text=True)
-        bad = [line for line in undef.splitlines() if 'IOBlockStorageDevice' in line]
-        if bad:
-            raise SystemExit(f'Unexpected IOBlockStorageDevice imports in probe-only build: {bad}')
-    print(f'build-opd2101-ufs-probe: rebuilt {ARCHIVE} ({ARCHIVE.stat().st_size} bytes, probe-only)')
+    subprocess.run([ar, 'rcs', str(ARCHIVE), str(entry_o), str(iobd_late), str(ufs_late)], check=True)
+
+    syms = subprocess.check_output([nm, '-g', str(ARCHIVE)], text=True)
+    for required in ('__GLOBAL__sub_I_IOBlockStorageDevice.cpp', '__GLOBAL__sub_I_NativeUfsCore.cpp', '_opd2101_storage_parent'):
+        if required not in syms:
+            raise SystemExit(f'Missing expected symbol in {ARCHIVE}: {required}')
+
+    print(f'build-opd2101-ufs-probe: rebuilt full {ARCHIVE} ({ARCHIVE.stat().st_size} bytes, target=unixnu/sda12)')
     return 0
 
 
