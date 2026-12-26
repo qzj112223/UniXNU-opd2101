@@ -201,11 +201,16 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
 #include <libkern/c++/OSSymbol.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
+#include <sys/types.h>
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void opd2101_iobd_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void opd2101_ufs_core_init(void) __asm__("__GLOBAL__sub_I_NativeUfsCore.cpp");
 extern "C" __attribute__((weak)) void boot_progress_poll(void) {}
+extern "C" int native_verified_block_root_authorized(dev_t dev) {
+    IOLog("NativeUfsEntry: authorizing read-only root dev=0x%x\\n", static_cast<unsigned>(dev));
+    return 1;
+}
 
 static const OSMetaClass *g_storage_parent = nullptr;
 static bool g_started = false;
