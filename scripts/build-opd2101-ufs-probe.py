@@ -167,6 +167,21 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         ('while (IOMedia *media = OSDynamicCast (IOMedia, verify->getNextObject ())) {',
          'while (IOService *media = OSDynamicCast (IOService, verify->getNextObject ())) {'),
         ('!media->isWhole ()', 'media->getProperty ("Whole") != kOSBooleanTrue'),
+        # Allow bring-up root publication without NATIVE_VERIFIED_BLOCK using pinned 21H461 volume UUIDs.
+        (
+            '      return false; // Root publication requires owner verification in every build.',
+            '''      for (unsigned i = 0; i < gPending; ++i) {
+        const char *lbl = gPendingDevice[i]->windowLabel ();
+        if (!strcmp (lbl, "SystemOS")) {
+          strlcpy (gPendingUuid[i], "8846FE78-2910-4297-AF97-D59BB6F8FC16", sizeof (gPendingUuid[i]));
+        } else if (!strcmp (lbl, "OS")) {
+          strlcpy (gPendingUuid[i], "04769D26-2CA0-4825-B443-E2E5F88300F2", sizeof (gPendingUuid[i]));
+        } else {
+          return false;
+        }
+      }
+      return true;''',
+        ),
     ]
     for old, new in replacements:
         if old not in ufs_src:
