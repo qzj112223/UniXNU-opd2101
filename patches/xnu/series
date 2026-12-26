@@ -1,3 +1,2 @@
 # Board XNU patches, one repository-relative path per line in apply order.
-# Stage 1 has no board-specific XNU patch.
-
+opd2101-armcpu-weak-hooks.patch

@@ -1,0 +1,23 @@
+diff --git a/osfmk/arm64/cpu.c b/osfmk/arm64/cpu.c
+--- a/osfmk/arm64/cpu.c
++++ b/osfmk/arm64/cpu.c
+@@ -1304,3 +1304,19 @@
+ 	}
+ }
+ #endif
++
++/*
++ * OPD2101 Stage 1 weak defaults for optional ArmCpu sleep/display hooks.
++ * Later board/display/sleep drivers override these with strong definitions.
++ */
++__attribute__((weak)) void (*arm64_platform_sleep_hook)(boolean_t boot_cpu) = NULL;
++__attribute__((weak)) boolean_t (*arm64_platform_idle_enter_hook)(cpu_id_t cpu_id, boolean_t no_local_timer,
++    boolean_t (*migrate_local_timers)(void)) = NULL;
++__attribute__((weak)) void (*arm64_platform_idle_resume_hook)(cpu_id_t cpu_id) = NULL;
++__attribute__((weak)) volatile uint32_t native_legacy_panel_off = 0;
++__attribute__((weak)) volatile uint32_t native_external_display_active = 0;
++__attribute__((weak)) volatile uint32_t sheng_system_sleeping = 0;
++__attribute__((weak)) bool sheng_sched_has_active_gpu_render(void)
++{
++	return false;
++}
