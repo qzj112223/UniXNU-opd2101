@@ -24,13 +24,25 @@ page_size = 4096
 # (current catalog scope is NT36532/sheng). ShengUfs is reusable on SM8250
 # (alioth/j716f); userdata geometry is now measured, but the component is still
 # deferred to the storage stage.
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "XnuPrelink", "DarwinBoot"]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "XnuPrelink", "DarwinBoot"]
 
 [kernel]
 defconfig = "opd2101_defconfig"
 # Arrays replace inherited arrays, so every required prefix is repeated.
 config_fragments = ["arch:configs/common.config", "soc:configs/sm8250.config", "os:configs/ipados.config"]
 patch_series = ["arch:patches/xnu/series", "soc:patches/xnu/series", "device:patches/xnu/ipados17-series", "device:patches/xnu/series"]
+archives = [
+  "build-corecrypto-14.py",
+  "build-corecrypto-14.py --namespace",
+  "component:ArmDTPlatform",
+  "component:ArmCpu",
+  "component:SoftwareAES",
+  "build-software-aes-bindings.py",
+  "component:ShengUfs",
+  "build-opd2101-ufs-probe.py",
+  "build-mockfs-fixture.py",
+  "build-libpthread-kernel.py",
+]
 
 [device_tree]
 source = "device:dts/opd2101.dts"
@@ -97,6 +109,10 @@ kernel_args = [
   "use_contiguous_hint=0",
   "sched_preemption_disable_debug_mode=0",
   "interrupt-masked-debug-mode=0",
+]
+trust_cache_sha256 = [
+  "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7",
+  "8900d6a93d7a59ce1a872a5c081e559f4240a218f97e12d44d22dda46644d68f",
 ]
 
 [payload.adt]
