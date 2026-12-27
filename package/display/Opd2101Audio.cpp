@@ -15,6 +15,7 @@
 // its initial state, mainline tfa989x does the same).  No DSP/firmware, no
 // playback yet.
 #include "GeniI2c.h"
+#include "Opd2101Tfa9874Cnt.h"
 
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
@@ -293,6 +294,35 @@ void audioProbeAmps(bool doReset)
         uint16_t t02 = 0xffff, t52 = 0xffff, t83 = 0xffff;
         const bool tableReadOk = tableOk && ampRead16(addr, 0x02, t02) && ampRead16(addr, 0x52, t52) &&
                                  ampRead16(addr, 0x83, t83);
+        // Container dscBitfield lists (tfa98xx.cnt): field = (reg<<8)|(shift<<4)|(width-1),
+        // applied as read-modify-write on the 16-bit register (vendor tfa_set_bf()).
+        const Opd2101TfaBitfield *bf = nullptr;
+        unsigned bfCount = 0;
+        switch (addr) {
+            case 0x34: bf = kOpd2101Tfa9874Bf_34; bfCount = 52; break;
+            case 0x35: bf = kOpd2101Tfa9874Bf_35; bfCount = 52; break;
+            case 0x36: bf = kOpd2101Tfa9874Bf_36; bfCount = 51; break;
+            case 0x37: bf = kOpd2101Tfa9874Bf_37; bfCount = 51; break;
+            default: break;
+        }
+        unsigned bfOk = 0;
+        if (unlockOk && bf) {
+            for (unsigned k = 0; k < bfCount; ++k) {
+                const uint16_t f = bf[k].field, val = bf[k].value;
+                const uint8_t reg = static_cast<uint8_t>(f >> 8);
+                const uint8_t sh = static_cast<uint8_t>((f >> 4) & 0xF);
+                const uint8_t wd = static_cast<uint8_t>((f & 0xF) + 1);
+                uint16_t cur = 0;
+                if (!ampRead16(addr, reg, cur)) continue;
+                const uint16_t mask = static_cast<uint16_t>(((1u << wd) - 1u) << sh);
+                const uint16_t nv = static_cast<uint16_t>((cur & ~mask) | ((val << sh) & mask));
+                if (ampWrite16(addr, reg, nv)) ++bfOk;
+            }
+        }
+        // power up: SYS_CONTROL0 = PWDN 0 | AMPE (bit3) | DCA (bit4) = 0x0018
+        const bool powerOk = unlockOk && ampWrite16(addr, 0x00, 0x0018);
+        uint16_t pw0 = 0xffff, pw1 = 0xffff;
+        if (powerOk) { ampRead16(addr, 0x00, pw0); ampRead16(addr, 0x01, pw1); }
         const bool lockOk = ampWrite16(addr, 0x0F, 0x0000);
         store(gAmpSt0[i], st0);
         store(gAmpSt1[i], st1);
@@ -307,9 +337,11 @@ void audioProbeAmps(bool doReset)
         if (readOk && st2 == 0x25c8) flags |= 32u;   // 0x02 is the POR 0x25c8 (AUDFS=8)
         if (tableOk) flags |= 64u;                   // 0x0c74 register table written
         if (tableReadOk && t02 == 0x22c8 && t52 == 0x57dc && t83 == 0x0799) flags |= 128u; // readback matches
+        if (bf && bfOk == bfCount) flags |= 256u;      // container dscBitfield list applied
+        if (powerOk && pw0 != 0x0001) flags |= 512u;   // 0x00 readback no longer PWDN=1
         store(gAmpInit[i], flags);
-        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x\n",
-              addr, flags, st0, st1, st2, rFB, t02, t52, t83);
+        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x bf=%u/%u pw=%04x,%04x\n",
+              addr, flags, st0, st1, st2, rFB, t02, t52, t83, bfOk, bfCount, pw0, pw1);
     }
     store(gStage, 3);
 }

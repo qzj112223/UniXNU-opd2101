@@ -389,7 +389,7 @@ def main() -> None:
     if src_probe.is_dir():
         probe_dir.mkdir(parents=True, exist_ok=True)
         for name in ('Opd2101LegacyDisplayProbe.cpp', 'Opd2101KeyStoreProbe.cpp', 'J716fDpuScanout.cpp', 'J716fDpuSmmu.h',
-                     'Opd2101Backlight.cpp', 'GeniI2c.c', 'GeniI2c.h', 'Opd2101Audio.cpp', 'Opd2101Pcie.cpp', 'Opd2101PcieAlioth.c', 'GpuPowerBoard.h'):
+                     'Opd2101Backlight.cpp', 'GeniI2c.c', 'GeniI2c.h', 'Opd2101Audio.cpp', 'Opd2101Pcie.cpp', 'Opd2101PcieAlioth.c', 'GpuPowerBoard.h', 'Opd2101Tfa9874Cnt.h'):
             shutil.copyfile(src_probe / name, probe_dir / name)
     power_dir = ROOT / 'package/power'
     usb_dir = ROOT / 'package/usb'
