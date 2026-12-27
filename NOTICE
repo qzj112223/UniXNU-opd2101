@@ -1,0 +1,31 @@
+THIRD-PARTY NOTICES AND ATTRIBUTIONS
+
+This repository (UniXNU-opd2101) is licensed under the MIT License (see LICENSE),
+except where files are derived from or reference upstream projects governed by
+their own licenses:
+
+1. UniXNU Core Build System, Format 2 Specification & Drivers
+   - Repository: https://github.com/UniXNU/UniXNU
+   - Copyright (c) 2026, UniXNU contributors. All rights reserved.
+   - License: BSD-2-Clause-Patent
+   - Used for: UniXNU Format 2 manifest layout, packaging entrypoints,
+     DarwinBoot, XNU build integration, GopFramebuffer, AppleKeyStoreState,
+     and porting-record validation tooling.
+
+2. UniXNU-j716f & uefi-j716f (SM8250-AC Reference Port)
+   - Repositories:
+     - https://github.com/Denis0x00/UniXNU-j716f
+     - https://github.com/Denis0x00/uefi-j716f
+   - Copyright (c) 2026, UniXNU contributors. All rights reserved.
+   - License: BSD-2-Clause-Patent
+   - Used for: SM8250-AC bring-up reference, display/KeyStore glue patterns,
+     and macOS Data seed CI workflow/scripts (scripts/ci/make_data_seed.py,
+     scripts/ci/apfs_seed_compat.py, scripts/ci/data_seed_inputs.json, and
+     .github/workflows/data-seed.yml).
+
+3. Project Mu / EDK2 & Open-Source Contributors
+   - UEFI firmware base components referenced by the companion uefi-opd2101
+     repository retain their respective upstream licenses (BSD-2-Clause-Patent).
+
+No Apple or OPPO proprietary firmware binaries, IPSW images, or device dumps
+are distributed in this repository.
