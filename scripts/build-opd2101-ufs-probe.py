@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build full ShengUfs libShengUfs.a with late-bound IOBlockStorageDevice targeting sda12 'unixnu'."""
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
@@ -133,6 +134,16 @@ def main() -> int:
         encoding='utf-8',
     )
 
+    # 1b. Copy Opd2101SkipSetupData.h into INC so NativeUfsEntry.cpp can serve skip-setup & disabled.plist.
+    device_dir = Path(os.environ['UNIXNU_DEVICE']) if os.environ.get('UNIXNU_DEVICE') else None
+    skip_candidates = [ROOT / 'package/storage/Opd2101SkipSetupData.h']
+    if device_dir:
+        skip_candidates.append(device_dir / 'package/storage/Opd2101SkipSetupData.h')
+    skip_hdr = next((p for p in skip_candidates if p.is_file()), None)
+    if not skip_hdr:
+        raise SystemExit(f'Missing Opd2101SkipSetupData.h in {skip_candidates}')
+    shutil.copyfile(skip_hdr, INC / 'Opd2101SkipSetupData.h')
+
     # 2. Late-bound IOBlockStorageDevice.cpp registered as "UniXNUBlockStorageDevice".
     iobd_src = (iostorage_dir / 'IOBlockStorageDevice.cpp').read_text(encoding='utf-8')
     macro = 'OSDefineMetaClassAndAbstractStructors(IOBlockStorageDevice,IOService)'
@@ -206,8 +217,10 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
 #include <mach/vm_types.h>
+#include <pexpert/pexpert.h>
 #include <sys/param.h>
 #include <sys/types.h>
+#include "Opd2101SkipSetupData.h"
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void opd2101_iobd_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
@@ -227,6 +240,66 @@ extern "C" int native_ufs_store_readv(const Opd2101StoreRun *runs, uint32_t coun
 }
 extern "C" int native_ufs_store_write_cached(uint64_t rel, uint32_t blocks, const void *src) {
     return native_ufs_store_write(rel, blocks, src);
+}
+extern "C" int opd2101_skip_setup_plist(unsigned index, const char **path, const uint8_t **data, unsigned *size) {
+    constexpr unsigned kCount = static_cast<unsigned>(sizeof(kJ716fSkipSetupPlists) / sizeof(kJ716fSkipSetupPlists[0]));
+    if (index < kCount) {
+        if (path) *path = kJ716fSkipSetupPlists[index].path;
+        if (data) *data = kJ716fSkipSetupPlists[index].data;
+        if (size) *size = kJ716fSkipSetupPlists[index].size;
+        return 1;
+    }
+    unsigned lite = 0, noWd = 0;
+    PE_parse_boot_argn("lite", &lite, sizeof(lite));
+    PE_parse_boot_argn("disable-watchdogd", &noWd, sizeof(noWd));
+    if (!lite && !noWd) return 0;
+    if (index == kCount) {
+        static char policy[2400];
+        static unsigned policyLen = 0;
+        if (policyLen == 0) {
+            static const char kHead[] =
+                "<?xml version=\\"1.0\\" encoding=\\"UTF-8\\"?>\\n"
+                "<!DOCTYPE plist PUBLIC \\"-//Apple//DTD PLIST 1.0//EN\\" "
+                "\\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\\">\\n"
+                "<plist version=\\"1.0\\"><dict>";
+            static const char *const kLiteJobs[] = {
+                "com.apple.watchdogd", "com.apple.cameracaptured", "com.apple.identityservicesd",
+                "com.apple.locationd", "com.apple.CommCenter", "com.apple.photoanalysisd",
+                "com.apple.mediaanalysisd", "com.apple.mediastream.mstreamd", "com.apple.icloud.searchpartyd",
+                "com.apple.findmy.findmybeaconingd", "com.apple.familycircled", "com.apple.financed",
+                "com.apple.softwareupdateservicesd", "com.apple.ndoagent", "com.apple.biomesyncd",
+                "com.apple.email.maild", "com.apple.amsengagementd", "com.apple.adid",
+                "com.apple.eyereliefd", "com.apple.fairplayd.A2", "com.apple.passd",
+                "com.apple.mobile.obliteration", "com.apple.coreduetd", "com.apple.PerfPowerServices",
+                "com.apple.PerfPowerServicesExtended", "com.apple.perfpowermetricd", "com.apple.siriinferenced",
+                "com.apple.siriknowledged", "com.apple.siriactionsd", "com.apple.duetexpertd",
+                "com.apple.modelcatalogd",
+            };
+            unsigned pos = 0;
+            auto append = [&](const char *s) { while (*s && pos + 1u < sizeof(policy)) policy[pos++] = *s++; };
+            append(kHead);
+            if (lite) {
+                for (const char *job : kLiteJobs) { append("<key>"); append(job); append("</key><true/>"); }
+            } else if (noWd) {
+                append("<key>com.apple.watchdogd</key><true/>");
+            }
+            append("</dict></plist>\\n");
+            policy[pos] = '\\0';
+            policyLen = pos;
+        }
+        if (path) *path = "/private/var/db/com.apple.xpc.launchd/disabled.plist";
+        if (data) *data = reinterpret_cast<const uint8_t *>(policy);
+        if (size) *size = policyLen;
+        return 1;
+    }
+    if (index == kCount + 1u) {
+        static const uint8_t kEmpty = 0;
+        if (path) *path = "/private/var/db/com.apple.xpc.launchd/disabled.migrated";
+        if (data) *data = &kEmpty;
+        if (size) *size = 0u;
+        return 1;
+    }
+    return 0;
 }
 extern "C" int native_verified_block_root_authorized(dev_t dev) {
     IOLog("NativeUfsEntry: authorizing read-only root dev=0x%x\\n", static_cast<unsigned>(dev));
@@ -469,7 +542,7 @@ bool NativeUfs::start(IOService *provider) {
 
     # Compile NativeUfsEntry.cpp -> regular object
     entry_o = WORK / 'NativeUfsEntry.o'
-    compile_one(entry_cpp, entry_o, ['-Wno-error'])
+    compile_one(entry_cpp, entry_o, ['-I', str(INC), '-Wno-error'])
 
     if ARCHIVE.exists():
         ARCHIVE.unlink()
@@ -482,6 +555,7 @@ bool NativeUfs::start(IOService *provider) {
         '__GLOBAL__sub_I_NativeRamBlock.cpp',
         '_native_ram_block_volume_seed',
         '_native_ram_block_gpu_addon',
+        '_opd2101_skip_setup_plist',
         '_opd2101_storage_parent',
     ):
         if required not in syms:

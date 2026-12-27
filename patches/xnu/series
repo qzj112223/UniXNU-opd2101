@@ -2,3 +2,5 @@
 opd2101-armcpu-weak-hooks.patch
 opd2101-verbose-text-console.patch
 opd2101-owner-root-trust.patch
+opd2101-skip-setup.patch
+opd2101-union-statfs-fsid.patch
