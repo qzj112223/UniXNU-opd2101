@@ -23,6 +23,9 @@ __attribute__((weak)) void j716f_dwc3_sample_host(void) {}
 __attribute__((weak)) void j716f_dwc3_vbus(int online) { (void)online; }
 __attribute__((weak)) void j716f_dwc3_role(int role) { (void)role; }
 __attribute__((weak)) volatile uint32_t native_usb_stats[48] = {};
+__attribute__((weak)) uint64_t j716f_outside_wcn_dma_base = 0;
+__attribute__((weak)) uint64_t j716f_outside_wcn_dma_size = 0;
+__attribute__((weak)) void sheng_sched_note_gpu_client_thread(void) {}
 __attribute__((weak)) void j716f_gpu_snapshot(char *, size_t) {}
 __attribute__((weak)) volatile uint32_t j716f_legacy_client_calls = 0;
 __attribute__((weak)) volatile uint32_t j716f_legacy_copy_count = 0;

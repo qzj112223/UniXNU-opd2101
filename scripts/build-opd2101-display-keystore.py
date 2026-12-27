@@ -517,6 +517,11 @@ def main() -> None:
             bindings[name] = hid_vt_slid[i]
     make_late_macho(hid_obj, hid_late, '__GLOBAL__sub_I_NativeHidInput.cpp')
 
+    bindings.update({
+        '__ZN15IOAcceleratorESC2EPK11OSMetaClass': 0xFFFFFFF004BD3B20,
+        '__ZN15IOAcceleratorESD2Ev': 0xFFFFFFF004BD3B64,
+        '__ZN15IOAcceleratorES10gMetaClassE': 0xFFFFFFF006AEB688,
+    })
     asm_path = OUT / 'original-bindings.S'
     asm_path.write_text(
         ''.join(f'.globl {name}\n.set {name}, {va:#x}\n' for name, va in sorted(bindings.items())),
@@ -578,12 +583,121 @@ def main() -> None:
     compile_cxx(touch_src, touch_obj, touch_fw_flags)
     compile_c(geni_spi_src, geni_spi_obj, ['-I', str(input_dir)])
 
+    # ---------- GPU (Adreno 650) — ported from j716f package/gpu ----------
+    def _find_upstream_dir(rel: str) -> Path:
+        for base in (ROOT, *ROOT.parents[:5]):
+            cand = base / rel
+            if cand.is_dir():
+                return cand
+        raise SystemExit(f'Cannot locate upstream UniXNU directory: {rel}')
+
+    gpu_dir = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/gpu')
+    adreno740_dir = _find_upstream_dir('drivers/Adreno740')
+    adreno_metal_dir = _find_upstream_dir('drivers/AdrenoMetal')
+    adreno_fw_dir = ROOT / 'kits/AdrenoFirmware'
+    adreno_pm4_dir = ROOT / 'kits/AdrenoPM4'
+    smmu_dir = ROOT / 'kits/ArmSmmu4K'
+    gpu_kmd_inc = ['-I', str(gpu_dir), '-I', str(adreno740_dir), '-I', str(adreno_metal_dir),
+                   '-I', str(adreno_fw_dir), '-I', str(adreno_pm4_dir), '-I', str(smmu_dir)]
+
+    gpu_objs: list[Path] = []
+
+    gpu_probe_obj = OUT / 'J716fGpuProbe.o'
+    compile_cxx(gpu_dir / 'J716fGpuProbe.cpp', gpu_probe_obj, gpu_kmd_inc)
+    gpu_objs.append(gpu_probe_obj)
+
+    for name in ('J716fA650Irq.cpp', 'J716fA650Ring.cpp', 'J716fA650GpuContext.cpp'):
+        o = OUT / (Path(name).stem + '.o')
+        compile_cxx(gpu_dir / name, o, gpu_kmd_inc)
+        gpu_objs.append(o)
+    for name in ('J716fA650Gmu.c', 'J716fA650GmuContext.c', 'J716fA650Cp.c', 'J716fA650Zap.c'):
+        o = OUT / (Path(name).stem + '.o')
+        compile_c(gpu_dir / name, o, gpu_kmd_inc)
+        gpu_objs.append(o)
+
+    kmd_names = (
+        'NativeAdrenoCpu.cpp', 'NativeAdrenoMemory.cpp', 'NativeAdrenoPool.cpp',
+        'NativeAdrenoSmmuMemory.cpp', 'NativeAdrenoSmmuContext.cpp', 'NativeAdrenoVm.cpp',
+        'NativeAdrenoClient.cpp', 'NativeAdrenoUserClient.cpp', 'NativeAdrenoSubmit.cpp',
+        'NativeAdrenoPreempt.cpp', 'NativeAdrenoTimer.cpp', 'NativeAdrenoSha256.cpp',
+        'NativeAdrenoPublish.cpp',
+    )
+    xnu17_gpu_compat = OUT / 'opd_xnu17_gpu_compat.h'
+    xnu17_gpu_compat.write_text(
+        '#pragma once\n#include <stdint.h>\n#include <kern/task.h>\n'
+        '#ifndef PRIO_DARWIN_GPU_ALLOW\n#define PRIO_DARWIN_GPU_ALLOW 0x1\n#endif\n'
+        '#ifndef PRIO_DARWIN_GPU_DENY\n#define PRIO_DARWIN_GPU_DENY 0x2\n#endif\n'
+        '#ifndef PRIO_DARWIN_GPU_BACKGROUND\n#define PRIO_DARWIN_GPU_BACKGROUND 0x4\n#endif\n'
+        '#ifndef PRIO_DARWIN_GPU_UTILITY\n#define PRIO_DARWIN_GPU_UTILITY 0x8\n#endif\n'
+        'static inline int32_t task_get_gpu_role(task_t task) { (void)task; return PRIO_DARWIN_GPU_ALLOW; }\n',
+        encoding='utf-8')
+    for name in kmd_names:
+        o = OUT / (Path(name).stem + '.o')
+        extra = gpu_kmd_inc + ['-Wno-overloaded-virtual']
+        compile_src = adreno740_dir / name
+        if name == 'NativeAdrenoUserClient.cpp':
+            extra = extra + ['-include', str(xnu17_gpu_compat)]
+            uc_text = (adreno740_dir / name).read_text(encoding='utf-8')
+            uc_anchor_decl = 'extern "C" {volatile uint32_t native_adreno_wc_enabled=1,native_adreno_owned_coherent=0;extern volatile uint32_t native_adreno_io_coherent;}'
+            uc_anchor_coh = 'const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && !(permissions&2u)) || (!entry->memory.imported() && ownedCoherent());'
+            if uc_anchor_decl in uc_text and uc_anchor_coh in uc_text:
+                uc_text = uc_text.replace(uc_anchor_decl, uc_anchor_decl + '\nextern "C" {volatile uint32_t native_adreno_import_rw_coherent=0;}', 1)
+                uc_text = uc_text.replace(uc_anchor_coh, 'const bool coherent=(entry->memory.imported() && native_adreno_io_coherent && (!(permissions&2u) || native_adreno_import_rw_coherent)) || (!entry->memory.imported() && ownedCoherent());', 1)
+            compile_src = OUT / 'NativeAdrenoUserClient.cpp'
+            compile_src.write_text(uc_text, encoding='utf-8')
+        compile_cxx(compile_src, o, extra)
+        gpu_objs.append(o)
+
+    adreno_pm4_obj = OUT / 'AdrenoPM4.o'
+    compile_c(adreno_pm4_dir / 'AdrenoPM4.c', adreno_pm4_obj, ['-I', str(adreno_pm4_dir)])
+    gpu_objs.append(adreno_pm4_obj)
+    for name in ('AdrenoFirmware.c', 'AdrenoHfi.c', 'AdrenoHfiStartup.c', 'AdrenoHfiVotes.c'):
+        o = OUT / (Path(name).stem + '.o')
+        compile_c(adreno_fw_dir / name, o, ['-I', str(adreno_fw_dir)])
+        gpu_objs.append(o)
+    for smmu_src in sorted(smmu_dir.glob('ArmSmmu4K*.c')):
+        if smmu_src.name.startswith('test_'):
+            continue
+        o = OUT / (smmu_src.stem + '.o')
+        compile_c(smmu_src, o, ['-I', str(smmu_dir)])
+        gpu_objs.append(o)
+
+    # OPD2101 A650 firmware from the stock vendor image (14.0.0.1801).
+    gpu_fw_root = Path('/mnt/d/macos/porting/opd2101/cache')
+    for fname, symbol, size_symbol in (
+        ('a650_gmu.bin', 'j716f_gpu_gmu_firmware', 'j716f_gpu_gmu_firmware_size'),
+        ('a650_sqe.fw', 'j716f_gpu_sqe_firmware', 'j716f_gpu_sqe_firmware_size'),
+        ('a650_zap.elf', 'j716f_gpu_zap_firmware', 'j716f_gpu_zap_firmware_size'),
+    ):
+        blob_path = gpu_fw_root / fname
+        if not blob_path.is_file():
+            continue
+        blob = blob_path.read_bytes()
+        csrc = OUT / (symbol + '.c')
+        csrc.write_text(
+            '/* OPD2101 ' + fname + ' */\n#include <stdint.h>\n'
+            'const uint8_t ' + symbol + '[] __attribute__((aligned(16))) = {\n'
+            + ','.join(str(b) for b in blob) + '\n};\n'
+            'const uint32_t ' + size_symbol + ' = ' + str(len(blob)) + 'u;\n',
+            encoding='utf-8')
+        o = OUT / (symbol + '.o')
+        compile_c(csrc, o, [])
+        gpu_objs.append(o)
+
+    accel_obj = OUT / 'NativeAdrenoAccelerator.o'
+    accel_late = OUT / 'NativeAdrenoAccelerator.late.o'
+    compile_cxx(adreno740_dir / 'NativeAdrenoAccelerator.cpp', accel_obj,
+                ['-I', str(adreno740_dir), '-I', str(adreno_metal_dir), '-Wno-overloaded-virtual'])
+    make_late_macho(accel_obj, accel_late, '__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp')
+
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
     members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj]
     if fw_obj is not None:
         members.append(fw_obj)
     members.append(battery_late)
+    members.extend(gpu_objs)
+    members.append(accel_late)
     run([ar, 'rcs', archive, *members])
 
     tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src]
