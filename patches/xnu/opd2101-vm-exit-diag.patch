@@ -75,7 +75,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
  	}
-@@ -3595,4 +3604,130 @@
+@@ -3595,4 +3604,146 @@
  
  	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), (int *)NULL, FALSE, FALSE,
  	           0, reason);
@@ -206,6 +206,22 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	out[got] = '\0';
 +	return got;
 +}
++size_t j716f_threads_dump_task(task_t task, char *out, size_t cap);
++size_t
++j716f_threads_dump(int pid, char *out, size_t cap)
++{
++	if (!out || cap < 128) {
++		return 0;
++	}
++	proc_t p = proc_find(pid);
++	if (!p) {
++		int n = snprintf(out, cap, "[usb] THREADS %d: not found\r\n", pid);
++		return n > 0 ? ((size_t)n < cap ? (size_t)n : cap - 1) : 0;
++	}
++	size_t n = j716f_threads_dump_task(proc_task(p), out, cap);
++	proc_rele(p);
++	return n;
++}
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -8163,6 +8163,14 @@
@@ -223,3 +239,56 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  done:
  	if (data_root) vnode_put(data_root);
  	native_owner_data_status = error;
+--- a/osfmk/kern/thread.c
++++ b/osfmk/kern/thread.c
+@@ -4374,3 +4374,50 @@ dtrace_thread_didexec(thread_t thread)
+ 	thread->t_dtrace_flags |= TH_DTRACE_EXECSUCCESS;
+ }
+ #endif /* CONFIG_DTRACE */
++
++/* OPD2101 bring-up: best-effort per-thread dump for the USB console `threads <pid>`. */
++size_t j716f_threads_dump_task(task_t task, char *out, size_t cap);
++size_t
++j716f_threads_dump_task(task_t task, char *out, size_t cap)
++{
++	thread_t th = THREAD_NULL;
++	size_t pos = 0;
++	unsigned count = 0;
++	int n;
++
++	if (!task || !out || cap < 128) {
++		return 0;
++	}
++	task_lock(task);
++	n = snprintf(out + pos, cap - pos, "[usb] THREADS task=%p threads=%d\r\n",
++	    (void *)task, task->thread_count);
++	if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
++	queue_iterate(&task->threads, th, thread_t, task_threads) {
++		uint64_t pc = 0, lr = 0, sp = 0;
++		arm_saved_state_t *ss;
++		if (pos + 160 >= cap) {
++			break;
++		}
++		ss = find_user_regs(th);
++		if (ss) {
++			pc = (uint64_t)get_saved_state_pc(ss);
++			if (is_saved_state64(ss)) {
++				lr = saved_state64(ss)->lr;
++				sp = saved_state64(ss)->sp;
++			}
++		}
++		n = snprintf(out + pos, cap - pos,
++		    "[usb] TH id=%llu st=0x%x spri=%d bpri=%d wev=%p bh=%u pc=0x%llx lr=0x%llx sp=0x%llx\r\n",
++		    (unsigned long long)thread_tid(th), (unsigned)th->state,
++		    (int)th->sched_pri, (int)th->base_pri,
++		    (void *)th->wait_event, (unsigned)th->block_hint,
++		    (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)sp);
++		if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
++		count++;
++	}
++	n = snprintf(out + pos, cap - pos, "[usb] THREADS_TOTAL: %u\r\n", count);
++	if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
++	task_unlock(task);
++	out[pos] = '\0';
++	return pos;
++}

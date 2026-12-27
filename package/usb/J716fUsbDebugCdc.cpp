@@ -117,6 +117,7 @@ extern void j716f_vm_diag_read(uint64_t out[20]) __attribute__((weak_import));
 extern size_t j716f_live_procs_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern size_t j716f_vfs_ls(const char *path, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_vfs_cat(const char *path, char *out, size_t cap) __attribute__((weak_import));
+extern size_t j716f_threads_dump(int pid, char *out, size_t cap) __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
@@ -937,6 +938,25 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(ps_buf);
         } else {
             s.reply.writeStr("[usb] PS: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "threads ", 8) == 0) {
+        if (&j716f_threads_dump) {
+            const char *arg = raw + 8;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            int pid = 0;
+            while (*arg >= '0' && *arg <= '9') {
+                pid = pid * 10 + (*arg - '0');
+                ++arg;
+            }
+            if (pid > 0) {
+                static char th_buf[6144];
+                j716f_threads_dump(pid, th_buf, sizeof(th_buf));
+                s.reply.writeStr(th_buf);
+            } else {
+                s.reply.writeStr("[usb] THREADS: usage: threads <pid>\r\n");
+            }
+        } else {
+            s.reply.writeStr("[usb] THREADS: unavailable\r\n");
         }
     } else if (strncmp(raw, "ls ", 3) == 0) {
         if (&j716f_vfs_ls) {
