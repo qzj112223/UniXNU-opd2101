@@ -17,6 +17,10 @@
 #include "J716fQ6Apr.h"
 #include "J716fQcomRpmh.h"
 #include "J716fSmmuBypass.h"
+#include "ArmSmmu4K.h"
+#include "ArmSmmu4KContext.h"
+#include "ArmSmmu4KProgram.h"
+#include "ArmSmmu4KStreams.h"
 
 extern "C" {
 #include "QcomGlink.h"
@@ -1512,6 +1516,194 @@ int setupAdspSmmuLocked(uint64_t phys, uint32_t bytes) {
     return 0;
 }
 
+/* ---- apps_smmu stage-1: map a low IOVA onto a (possibly >4 GiB) DMA buffer for SID 0x1801 ----
+ *
+ * The ADSP audio front-end addresses are 32-bit, so its 64 KiB svc DMA buffer must sit below
+ * 4 GiB. XNU owns no free page below 4 GiB (v28..v30 probes), and SID 0x1801 currently goes to
+ * the firmware's shared bypass bank (last bank, shared by UFS/QUP streams) so PA == IOVA.
+ * Instead: lease a FREE context bank + a free SMR slot, build one 4 KiB stage-1 table with
+ * kits/ArmSmmu4K mapping kAdspS1Iova -> phys, program the bank, then attach SID 0x1801 to it. */
+static const uint64_t kAdspS1Iova = 0x30000000ULL;   /* below 4 GiB, only used in our own bank */
+static uint64_t gAdspS1Iova = 0;
+
+struct AdspS1Io {
+    volatile uint8_t *base;
+    size_t bytes;
+};
+static AdspS1Io gAdspS1Io = { nullptr, 0 };
+static IOBufferMemoryDescriptor *gAdspS1TableBuf = nullptr;
+
+static int adspS1Read32(void *c, size_t off, uint32_t *out) {
+    AdspS1Io *io = static_cast<AdspS1Io *>(c);
+    if (!out || off + 4u > io->bytes) return 1;
+    *out = *reinterpret_cast<volatile uint32_t *>(io->base + off);
+    return 0;
+}
+static int adspS1Read64(void *c, size_t off, uint64_t *out) {
+    AdspS1Io *io = static_cast<AdspS1Io *>(c);
+    if (!out || off + 8u > io->bytes) return 1;
+    *out = *reinterpret_cast<volatile uint64_t *>(io->base + off);
+    return 0;
+}
+static int adspS1Write32(void *c, size_t off, uint32_t v) {
+    AdspS1Io *io = static_cast<AdspS1Io *>(c);
+    if (off + 4u > io->bytes) return 1;
+    *reinterpret_cast<volatile uint32_t *>(io->base + off) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 0;
+}
+static int adspS1Write64(void *c, size_t off, uint64_t v) {
+    AdspS1Io *io = static_cast<AdspS1Io *>(c);
+    if (off + 8u > io->bytes) return 1;
+    *reinterpret_cast<volatile uint64_t *>(io->base + off) = v;
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 0;
+}
+static int adspS1Barrier(void *) {
+    __asm__ volatile("dsb sy" ::: "memory");
+    return 0;
+}
+
+int setupAdspSmmuS1Locked(uint64_t phys, uint32_t bytes) {
+    if (gAdspS1Iova) return 0;
+    if (!mapWindow(g.smmuW, J716F_AUDIO_APPS_SMMU_PHYS, J716F_AUDIO_APPS_SMMU_SIZE)) return -12;
+    gAdspS1Io.base = g.smmuW.va;
+    gAdspS1Io.bytes = J716F_AUDIO_APPS_SMMU_SIZE;
+    ArmSmmu4KIo io = { &gAdspS1Io, J716F_AUDIO_APPS_SMMU_SIZE, adspS1Read32, adspS1Read64,
+                       adspS1Write32, adspS1Write64, adspS1Barrier };
+
+    uint32_t id0 = 0u, id1 = 0u, id2 = 0u;
+    if (io.read32(io.cookie, 0x20u, &id0) || io.read32(io.cookie, 0x24u, &id1) ||
+        io.read32(io.cookie, 0x28u, &id2)) return -30;
+    static const uint8_t kOasBits[6] = { 32u, 36u, 40u, 42u, 44u, 48u };
+    const unsigned oasCode = (id2 >> 4) & 0xFu;
+    if (oasCode >= 6u) return -31;
+    unsigned outputBits = kOasBits[oasCode];
+    if (outputBits > 40u) outputBits = 40u;
+
+    const unsigned smrCount = id0 & 0xFFu;
+    const unsigned banks = id1 & 0xFFu;
+    const unsigned pages = 1u << (((id1 >> 28) & 7u) + 1u);
+    if (!smrCount || smrCount > 128u || banks < 2u || banks > 128u || pages > 128u) return -32;
+
+    uint8_t bankUsed[128] = {};
+    int freeSlot = -1;
+    for (unsigned i = 0; i < smrCount; ++i) {
+        uint32_t smr = 0u, s2 = 0u;
+        if (io.read32(io.cookie, 0x800u + 4u * i, &smr)) return -33;
+        if (!(smr & 0x80000000u)) {
+            if (freeSlot < 0) freeSlot = static_cast<int>(i);
+            continue;
+        }
+        if (io.read32(io.cookie, 0xC00u + 4u * i, &s2)) return -33;
+        if (((s2 >> 16) & 3u) == 0u) {
+            const unsigned b = s2 & 0xFFu;
+            if (b < banks) bankUsed[b] = 1u;
+        }
+    }
+    if (freeSlot < 0) { IOLog("[J716F audio] adsp s1: no free SMR slot\n"); return -34; }
+
+    int bank = -1;
+    for (unsigned b = 0; b + 1u < banks; ++b) {   /* the last bank is the firmware bypass bank */
+        if (bankUsed[b]) continue;
+        uint32_t sctlr = 0u, cbar = 0u;
+        if (io.read32(io.cookie, (pages + b) * 4096u, &sctlr)) return -35;
+        if (io.read32(io.cookie, 0x1000u + 4u * b, &cbar)) return -35;
+        if (sctlr == 0u && cbar == 0u) { bank = static_cast<int>(b); break; }
+    }
+    if (bank < 0) { IOLog("[J716F audio] adsp s1: no free context bank\n"); return -36; }
+
+    /* 4 contiguous table pages (L1 root + L2 + L3 + spare) below the SMMU output width. */
+    if (!gAdspS1TableBuf) {
+        const uint64_t limit = UINT64_C(1) << outputBits;
+        IOBufferMemoryDescriptor *td = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task,
+            static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryMapperNone) |
+                static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+            0x4000u, (limit - 1ULL) & ~4095ULL);
+        if (!td || td->prepare() != kIOReturnSuccess) {
+            if (td) td->release();
+            return -37;
+        }
+        gAdspS1TableBuf = td;
+    }
+    uint8_t *tblCpu = static_cast<uint8_t *>(gAdspS1TableBuf->getBytesNoCopy());
+    addr64_t tblSegLen = 0;
+    const uint64_t tblPa = gAdspS1TableBuf->getPhysicalSegment(0, &tblSegLen);
+    if (!tblCpu || !tblPa || tblSegLen < 0x4000u) return -38;
+    memset(tblCpu, 0, 0x4000u);
+    cacheRange(tblCpu, 0x4000u, 1);
+
+    ArmSmmu4KConfig tcfg = {};
+    tcfg.input_bits = 32u;
+    tcfg.output_bits = outputBits;
+    tcfg.table_physical = tblPa;
+    tcfg.leaf_budget = 8u;
+    ArmSmmu4KRange range = {};
+    range.iova = kAdspS1Iova;
+    range.physical = phys;
+    range.bytes = bytes;
+    range.permissions = ArmSmmu4KRead | ArmSmmu4KWrite;
+    range.writeback = 1u;
+    range.shareability = 3u;
+    ArmSmmu4KResult tres = {};
+    ArmSmmu4KStatus st = ArmSmmu4KBuild(&tcfg, &range, 1u, reinterpret_cast<uint64_t *>(tblCpu), 4u, &tres);
+    if (st != ArmSmmu4KSuccess) {
+        IOLog("[J716F audio] adsp s1: build st=%d\n", static_cast<int>(st));
+        return -39;
+    }
+    cacheRange(tblCpu, 0x4000u, 1);
+
+    static ArmSmmu4KContextConfig ctxCfg;
+    memset(&ctxCfg, 0, sizeof(ctxCfg));
+    ctxCfg.lower = &tcfg;
+    ctxCfg.lower_tables = &tres;
+    ctxCfg.id0 = id0;
+    ctxCfg.id2 = id2;
+    ctxCfg.asid = 0x40u;
+    ctxCfg.coherent_walk = 0u;
+    ctxCfg.stall_on_fault = 0u;
+    ctxCfg.continue_after_fault = 1u;
+
+    ArmSmmu4KProgramResult prog = {};
+    st = ArmSmmu4KProgramDisabledContext(&io, static_cast<unsigned>(bank), &ctxCfg, 1000u, &prog);
+    if (st != ArmSmmu4KSuccess) {
+        IOLog("[J716F audio] adsp s1: program st=%d bank=%d phase=%u\n",
+              static_cast<int>(st), bank, prog.phase);
+        return -40;
+    }
+
+    /* Normalize the unused slot's S2CR to canonical FAULT so the strict attach accepts it. */
+    {
+        const size_t s2crOff = 0xC00u + 4u * static_cast<unsigned>(freeSlot);
+        uint32_t s2 = 0u;
+        if (io.read32(io.cookie, s2crOff, &s2)) return -41;
+        if (((s2 >> 16) & 3u) == 2u && s2 != 0x00020000u) {
+            if (io.write32(io.cookie, s2crOff, 0x00020000u) || io.barrier(io.cookie)) return -42;
+        }
+    }
+
+    static ArmSmmu4KStreamState sstate;
+    static ArmSmmu4KStream sroute;
+    memset(&sstate, 0, sizeof(sstate));
+    sroute.slot = static_cast<unsigned>(freeSlot);
+    sroute.sid = static_cast<uint16_t>(J716F_AUDIO_ADSP_SMMU_SID);
+    ArmSmmu4KStreamResult sres = {};
+    st = ArmSmmu4KAttachStreams(&io, &sstate, &sroute, 1u, static_cast<unsigned>(bank), &ctxCfg, &sres);
+    if (st != ArmSmmu4KSuccess) {
+        IOLog("[J716F audio] adsp s1: attach st=%d bank=%d slot=%d phase=%u\n",
+              static_cast<int>(st), bank, freeSlot, sres.phase);
+        return -43;
+    }
+    g.adspSmmuSlot = freeSlot;
+    g.adspSmmuBank = bank;
+    g.adspSmmuReady = true;
+    gAdspS1Iova = kAdspS1Iova;
+    IOLog("[J716F audio] adsp s1: iova=%llx pa=%llx bytes=%u bank=%d slot=%d asid=%u ok\n",
+          (unsigned long long)kAdspS1Iova, (unsigned long long)phys, bytes, bank, freeSlot, ctxCfg.asid);
+    return 0;
+}
+
 /* ---- Play a safe 1.5s stereo sine tone (440 Hz L / 554 Hz R) through PRI_MI2S + 4x CS35L41 ---- */
 int playTestToneLocked() {
     if (g.svcRunning) return -16; /* busy serving CoreAudio */
@@ -1546,22 +1738,27 @@ int playTestToneLocked() {
     addr64_t segLen = 0;
     const uint64_t pcmPa = pcmBuf->getPhysicalSegment(0, &segLen);
     uint8_t *pcmVa = static_cast<uint8_t *>(pcmBuf->getBytesNoCopy());
-    if (!pcmPa || !pcmVa || segLen < kTotalDmaBytes || (pcmPa + kTotalDmaBytes) > 0x100000000ULL) {
+    if (!pcmPa || !pcmVa || segLen < kTotalDmaBytes) {
         pcmBuf->release();
         g.toneErr = -14;
         return -14;
     }
 
-    /* Configure apps_smmu pass-through for ADSP audio stream SID 0x1801; Q6ASM expects
-     * stream index (SID & 0xF = 1) in upper 32 bits (matching SM8250 msm-audio-ion / q6asm-dai). */
-    rc = setupAdspSmmuLocked(pcmPa, kTotalDmaBytes);
+    /* Configure apps_smmu for ADSP audio stream SID 0x1801; Q6ASM expects the stream index
+     * (SID & 0xF = 1) in the upper 32 bits (matching SM8250 msm-audio-ion / q6asm-dai).
+     * Prefer our own stage-1 context (IOVA < 4 GiB -> any PA); fall back to the bypass bank. */
+    rc = setupAdspSmmuS1Locked(pcmPa, kTotalDmaBytes);
+    if (rc != 0) {
+        rc = setupAdspSmmuLocked(pcmPa, kTotalDmaBytes);
+        if (rc == 0 && (pcmPa + kTotalDmaBytes) > 0x100000000ULL) rc = -14;
+    }
     if (rc != 0) {
         pcmBuf->release();
         g.toneErr = rc;
         return rc;
     }
     const uint64_t sidIdx = static_cast<uint64_t>(J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK);
-    const uint64_t dspAddr = pcmPa | (sidIdx << 32);
+    const uint64_t dspAddr = (gAdspS1Iova ? gAdspS1Iova : pcmPa) | (sidIdx << 32);
     g.lastDspAddr = dspAddr;
 
     uint8_t pkt[128], rspBuf[256];
@@ -2643,20 +2840,21 @@ bool setupSvcSharedAndDmaLocked() {
     if (!g.svcControlMem || !g.svcOutRingMem || !g.svcInRingMem) return false;
 
     if (!g.svcDmaBuf) {
-        /* OPD2101: the first allocation often lands above 4 GiB (the ADSP DG address is 32-bit,
-         * so the buffer must stay below 0x100000000). Retry until one comes in low. */
-        for (int attempt = 0; attempt < 16 && !g.svcDmaBuf; ++attempt) {
+        /* OPD2101: XNU has no free page below 4 GiB (v28..v30 probes). Allocate any physically
+         * contiguous 64 KiB buffer; setupAdspSmmuS1Locked() maps it at a low IOVA through its
+         * own stage-1 context bank for SID 0x1801, so the buffer's PA may be above 4 GiB. */
+        for (int attempt = 0; attempt < 4 && !g.svcDmaBuf; ++attempt) {
             IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
                 kernel_task,
                 static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryHostPhysicallyContiguous),
-                kSvcDmaBytes, 0xFFFFFFFFULL);
+                kSvcDmaBytes, (1ULL << 40) - 4096ULL);
             if (!buf) continue;
             if (buf->prepare() != kIOReturnSuccess) { buf->release(); continue; }
             addr64_t segLen = 0;
             const uint64_t pa = buf->getPhysicalSegment(0, &segLen);
             uint8_t *va = static_cast<uint8_t *>(buf->getBytesNoCopy());
-            if (!pa || !va || segLen < kSvcDmaBytes || (pa + kSvcDmaBytes) > 0x100000000ULL) {
-                IOLog("[J716F audio] dma attempt %d: pa=%llx seg=%llu (>4G) retry\n", attempt,
+            if (!pa || !va || segLen < kSvcDmaBytes) {
+                IOLog("[J716F audio] dma attempt %d: pa=%llx seg=%llu not contiguous, retry\n", attempt,
                       (unsigned long long)pa, (unsigned long long)segLen);
                 buf->release();
                 continue;
@@ -2666,36 +2864,25 @@ bool setupSvcSharedAndDmaLocked() {
             g.svcDmaVa = va;
         }
         if (!g.svcDmaBuf) {
-            IOLog("[J716F audio] dma alloc: no <4G buffer after 16 attempts\n");
-            /* Probe: which sizes can kmem_alloc_contig find below 4 GiB (max_pnum 0xFFFFF)? */
-            {
-                static const uint32_t kProbeSizes[] = { 4096u, 8192u, 16384u, 32768u, 65536u };
-                for (unsigned pi = 0; pi < 5u; ++pi) {
-                    IOBufferMemoryDescriptor *tb = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-                        kernel_task,
-                        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryHostPhysicallyContiguous),
-                        kProbeSizes[pi], 0xFFFFFFFFULL);
-                    if (tb) {
-                        addr64_t sl = 0;
-                        const uint64_t tp = tb->getPhysicalSegment(0, &sl);
-                        IOLog("[J716F audio] dma probe sz=%u: pa=%llx seg=%llu\n", kProbeSizes[pi],
-                              (unsigned long long)tp, (unsigned long long)sl);
-                        tb->release();
-                    } else {
-                        IOLog("[J716F audio] dma probe sz=%u: NULL\n", kProbeSizes[pi]);
-                    }
-                }
-            }
+            IOLog("[J716F audio] dma alloc: no contiguous 64K buffer after 4 attempts\n");
             return false;
         }
         memset(g.svcDmaVa, 0, kSvcDmaBytes);
         cacheRange(g.svcDmaVa, kSvcDmaBytes, 1);
     }
-    const int smrc = setupAdspSmmuLocked(g.svcDmaPa, kSvcDmaBytes);
-    IOLog("[J716F audio] setupAdspSmmuLocked rc=%d slot=%d bank=%d\n", smrc, g.adspSmmuSlot, g.adspSmmuBank);
-    if (smrc != 0) return false;
+    int smrc = setupAdspSmmuS1Locked(g.svcDmaPa, kSvcDmaBytes);
+    if (smrc == 0) {
+        IOLog("[J716F audio] adsp s1 map: iova=%llx pa=%llx bank=%d slot=%d\n",
+              (unsigned long long)gAdspS1Iova, (unsigned long long)g.svcDmaPa, g.adspSmmuBank, g.adspSmmuSlot);
+    } else {
+        IOLog("[J716F audio] setupAdspSmmuS1Locked rc=%d; try bypass\n", smrc);
+        smrc = setupAdspSmmuLocked(g.svcDmaPa, kSvcDmaBytes);
+        IOLog("[J716F audio] setupAdspSmmuLocked rc=%d slot=%d bank=%d\n", smrc, g.adspSmmuSlot, g.adspSmmuBank);
+        if (smrc != 0 || (g.svcDmaPa + kSvcDmaBytes) > 0x100000000ULL) return false;
+    }
     const uint64_t sidIdx = static_cast<uint64_t>(J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK);
-    g.svcDspAddr = g.svcDmaPa | (sidIdx << 32);
+    const uint64_t dspBase = gAdspS1Iova ? gAdspS1Iova : g.svcDmaPa;
+    g.svcDspAddr = dspBase | (sidIdx << 32);
     g.lastDspAddr = g.svcDspAddr;
 
     g.svcCtl = static_cast<J716fAudioControl *>(g.svcControlMem->getBytesNoCopy());

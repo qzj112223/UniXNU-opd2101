@@ -619,8 +619,9 @@ def main() -> None:
     for _src, _obj in zip(audio_stack_c_srcs, audio_stack_c_objs):
         compile_c(_src, _obj, ['-I', str(audio_dir)])
     audio_stack_probe_obj = OUT / 'J716fAdspProbe.o'
+    audio_smmu_inc = ROOT / 'kits/ArmSmmu4K'
     compile_cxx(audio_stack_probe_src, audio_stack_probe_obj,
-                ['-I', str(audio_dir), '-I', str(usb_dir), '-I', str(input_dir)])
+                ['-I', str(audio_dir), '-I', str(usb_dir), '-I', str(input_dir), '-I', str(audio_smmu_inc)])
     compile_c(audio_dir / 'Opd2101AudioShim.c', OUT / 'Opd2101AudioShim.o', ['-I', str(audio_dir)])
     audio_stack_service_obj = OUT / 'J716fAudioService.o'
     audio_stack_service_late = OUT / 'J716fAudioService.late.o'
