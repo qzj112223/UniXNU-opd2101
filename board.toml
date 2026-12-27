@@ -24,7 +24,7 @@ page_size = 4096
 # (current catalog scope is NT36532/sheng). ShengUfs is reusable on SM8250
 # (alioth/j716f); userdata geometry is now measured, but the component is still
 # deferred to the storage stage.
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot"]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot", "AdrenoPM4", "AdrenoFirmware", "ArmSmmu4K"]
 
 [kernel]
 defconfig = "opd2101_defconfig"
