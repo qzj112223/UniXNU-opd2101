@@ -2667,6 +2667,25 @@ bool setupSvcSharedAndDmaLocked() {
         }
         if (!g.svcDmaBuf) {
             IOLog("[J716F audio] dma alloc: no <4G buffer after 16 attempts\n");
+            /* Probe: which sizes can kmem_alloc_contig find below 4 GiB (max_pnum 0xFFFFF)? */
+            {
+                static const uint32_t kProbeSizes[] = { 4096u, 8192u, 16384u, 32768u, 65536u };
+                for (unsigned pi = 0; pi < 5u; ++pi) {
+                    IOBufferMemoryDescriptor *tb = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                        kernel_task,
+                        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryHostPhysicallyContiguous),
+                        kProbeSizes[pi], 0xFFFFFFFFULL);
+                    if (tb) {
+                        addr64_t sl = 0;
+                        const uint64_t tp = tb->getPhysicalSegment(0, &sl);
+                        IOLog("[J716F audio] dma probe sz=%u: pa=%llx seg=%llu\n", kProbeSizes[pi],
+                              (unsigned long long)tp, (unsigned long long)sl);
+                        tb->release();
+                    } else {
+                        IOLog("[J716F audio] dma probe sz=%u: NULL\n", kProbeSizes[pi]);
+                    }
+                }
+            }
             return false;
         }
         memset(g.svcDmaVa, 0, kSvcDmaBytes);
