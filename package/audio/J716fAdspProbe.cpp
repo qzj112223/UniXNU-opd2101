@@ -2648,8 +2648,8 @@ bool setupSvcSharedAndDmaLocked() {
         for (int attempt = 0; attempt < 16 && !g.svcDmaBuf; ++attempt) {
             IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
                 kernel_task,
-                static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-                kSvcDmaBytes, 0xFFFFFFF000ULL);
+                static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryHostPhysicallyContiguous),
+                kSvcDmaBytes, 0xFFFFFFFFULL);
             if (!buf) continue;
             if (buf->prepare() != kIOReturnSuccess) { buf->release(); continue; }
             addr64_t segLen = 0;
