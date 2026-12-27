@@ -45,7 +45,7 @@ def run(cmd: list[str | Path], cwd: Path | None = None) -> str:
         timeout=180,
     )
     if proc.returncode != 0:
-        raise SystemExit(f'command failed ({proc.returncode}): {" ".join(str(x) for x in cmd)}\n{proc.stdout[-4000:]}')
+        raise SystemExit(f'command failed ({proc.returncode}): {" ".join(str(x) for x in cmd)}\n{proc.stdout}')
     return proc.stdout
 
 

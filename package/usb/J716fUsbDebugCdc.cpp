@@ -50,6 +50,7 @@ extern int j716f_adsp_boot_now(void) __attribute__((weak_import));
 extern int j716f_audio_amp_probe_now(void) __attribute__((weak_import));
 extern int j716f_audio_play_tone_now(void) __attribute__((weak_import));
 extern int j716f_audio_service_start_now(void) __attribute__((weak_import));
+extern int j716f_adsp_smmu_dump_now(void) __attribute__((weak_import));
 extern int j716f_audio_mic_test_now(uint32_t dmic_idx) __attribute__((weak_import));
 extern void j716f_slpi_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern int j716f_slpi_survey_now(void) __attribute__((weak_import));
@@ -1251,6 +1252,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(abuf);
         } else {
             s.reply.writeStr("[usb] AUDIO.SVC: unavailable\r\n");
+        }
+    } else if (strEq(raw, "adsp.smmudump")) {
+        if (&j716f_adsp_smmu_dump_now) {
+            const int rc = j716f_adsp_smmu_dump_now();
+            snprintf(buf, sizeof(buf), "[usb] ADSP.SMMUDUMP: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] ADSP.SMMUDUMP: unavailable\r\n");
         }
     } else if (strEq(raw, "audio.mic") || strStarts(raw, "audio.mic ")) {
         if (&j716f_audio_mic_test_now && &j716f_adsp_snapshot) {
