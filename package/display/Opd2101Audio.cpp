@@ -267,30 +267,31 @@ void audioProbeAmps(bool doReset)
               ok1 ? first : 0xffff, ok2 ? second : 0xffff, ok2 ? 1 : 0, present ? 1 : 0);
         if (!present) continue;
 
-        // Phase B: I2C register-block reset (SYS_CTRL.I2CR, self-clearing), then
-        // the minimal TFA9890-style init: unlock 0x40, write 0x47, lock back.
-        uint16_t st0 = 0xffff, st1 = 0xffff, r47 = 0xffff, r40 = 0xffff;
-        const bool resetOk = ampWrite16(addr, 0x09, 0x0002);
-        const bool readOk = ampRead16(addr, 0x00, st0) && ampRead16(addr, 0x01, st1);
-        const bool unlockOk = ampWrite16(addr, 0x40, 0x5A6B);
-        const bool write47Ok = ampWrite16(addr, 0x47, 0x7BE1);
-        const bool read47Ok = ampRead16(addr, 0x47, r47);
-        (void)ampWrite16(addr, 0x40, 0x0000);
-        (void)ampRead16(addr, 0x40, r40);
+        // Phase B, TFA9874 register map (vendor tfa98xx, rev 0x0c74):
+        //   SYS_CONTROL0 (0x00) bit1 I2CR = I2C register-block reset (self-clearing)
+        //   unlock: hidden_code 0x0F = 0x5A6B, key2: 0xA0 = (0xFB ^ 0x005A), re-lock 0x0F = 0
+        // (0x47/0x59/0x09 belong to the TFA9890 generation and do not exist here.)
+        uint16_t st0 = 0xffff, st1 = 0xffff, st2 = 0xffff, rFB = 0xffff;
+        const bool resetOk = ampWrite16(addr, 0x00, 0x0002);
+        const bool readOk = ampRead16(addr, 0x00, st0) && ampRead16(addr, 0x01, st1) &&
+                            ampRead16(addr, 0x02, st2);
+        const bool unlockOk = ampWrite16(addr, 0x0F, 0x5A6B) && ampRead16(addr, 0xFB, rFB) &&
+                              ampWrite16(addr, 0xA0, static_cast<uint16_t>(rFB ^ 0x005A));
+        const bool lockOk = ampWrite16(addr, 0x0F, 0x0000);
         store(gAmpSt0[i], st0);
         store(gAmpSt1[i], st1);
-        store(gAmp47[i], r47);
-        store(gAmp40[i], r40);
+        store(gAmp47[i], st2);
+        store(gAmp40[i], rFB);
         unsigned flags = 0;
         if (resetOk) flags |= 1u;
         if (readOk) flags |= 2u;
         if (unlockOk) flags |= 4u;
-        if (write47Ok) flags |= 8u;
-        if (read47Ok) flags |= 16u;
-        if (read47Ok && r47 == 0x7BE1) flags |= 32u;
+        if (lockOk) flags |= 8u;
+        if (readOk && st0 == 0x0001) flags |= 16u;   // 0x00 reads the POR value after reset
+        if (readOk && st2 == 0x25c8) flags |= 32u;   // 0x02 is the POR 0x25c8 (AUDFS=8)
         store(gAmpInit[i], flags);
-        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x r47=%04x r40=%04x\n", addr, flags,
-              st0, st1, r47, r40);
+        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x\n", addr, flags,
+              st0, st1, st2, rFB);
     }
     store(gStage, 3);
 }
