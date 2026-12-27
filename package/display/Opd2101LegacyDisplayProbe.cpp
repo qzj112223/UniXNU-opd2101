@@ -42,6 +42,7 @@ extern "C" void opd2101_backlight_start(void);
 extern "C" void opd2101_audio_start(void);
 extern "C" void opd2101_pcie_start(void);
 extern "C" void alioth_pcie_init(void);
+extern "C" void j716f_audio_probe(void);
 extern "C" void j716f_battery_probe(void);
 extern "C" void j716f_gpu_probe(void);
 extern "C" void j716f_dpu_probe(void);
@@ -364,6 +365,7 @@ void native_legacy_display_late_probe(void) {
   opd2101_audio_start();
   opd2101_pcie_start();
   alioth_pcie_init();
+  j716f_audio_probe();
   j716f_battery_probe();
   j716f_gpu_probe();
   j716f_dpu_probe();

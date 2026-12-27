@@ -147,7 +147,6 @@ kernel_args = [
   "disable-watchdogd=1",
   "lite=1",
   "vm_compressor=4",
-  "vm_max_num_swap_files=8",
   "validation_disables=0x11040",
   "opd2101-skip-setup=1",
   "no-lc=1",
@@ -164,6 +163,7 @@ kernel_args = [
   "opd2101-touch=1",
   "data-persist=2",
   "pcie=19",
+  "j716f-adsp=1",
 ]
 trust_cache_sha256 = [
   "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7",

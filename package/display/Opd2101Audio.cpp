@@ -316,13 +316,13 @@ extern "C" void opd2101_audio_start(void)
 }
 
 // --- USB console hooks (audio / audio.amp) -----------------------------------
-extern "C" int j716f_audio_amp_probe_now(void)
+extern "C" int opd2101_audio_amp_probe_now(void)
 {
     audioProbeAmps(true);
     return 0;
 }
 
-extern "C" void j716f_adsp_snapshot(char *out, size_t cap)
+extern "C" void opd2101_audio_amp_snapshot(char *out, size_t cap)
 {
     if (!out || !cap) return;
     snprintf(out, cap,

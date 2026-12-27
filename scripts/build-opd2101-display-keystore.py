@@ -412,6 +412,13 @@ def main() -> None:
         for p in src_input.iterdir():
             if p.is_file():
                 shutil.copyfile(p, input_dir / p.name)
+    audio_dir = ROOT / 'package/audio'
+    src_audio = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/audio')
+    if src_audio.is_dir():
+        audio_dir.mkdir(parents=True, exist_ok=True)
+        for p in src_audio.iterdir():
+            if p.is_file():
+                shutil.copyfile(p, audio_dir / p.name)
     board_display_src = probe_dir / 'Opd2101LegacyDisplayProbe.cpp'
     dpu_scanout_src = probe_dir / 'J716fDpuScanout.cpp'
     board_keystore_src = probe_dir / 'Opd2101KeyStoreProbe.cpp'
@@ -429,6 +436,11 @@ def main() -> None:
     backlight_src = probe_dir / 'Opd2101Backlight.cpp'
     geni_i2c_src = probe_dir / 'GeniI2c.c'
     audio_src = probe_dir / 'Opd2101Audio.cpp'
+    audio_stack_c_names = ('QcomSmem.c', 'QcomSmp2p.c', 'QcomGlink.c', 'QcomQmp.c', 'QcomMdt.c',
+                           'J716fFat16.c', 'J716fCs35l41.c', 'J716fQ6Apr.c')
+    audio_stack_c_srcs = [audio_dir / n for n in audio_stack_c_names]
+    audio_stack_probe_src = audio_dir / 'J716fAdspProbe.cpp'
+    audio_stack_service_src = audio_dir / 'J716fAudioService.cpp'
     pcie_src = probe_dir / 'Opd2101Pcie.cpp'
     pcie_alioth_src = probe_dir / 'Opd2101PcieAlioth.c'
     for p in (legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src):
@@ -603,6 +615,17 @@ def main() -> None:
     compile_c(geni_i2c_src, geni_i2c_obj, ['-I', str(probe_dir)])
     audio_obj = OUT / 'Opd2101Audio.o'
     compile_cxx(audio_src, audio_obj, ['-I', str(probe_dir)])
+    audio_stack_c_objs = [OUT / (x.stem + '.o') for x in audio_stack_c_srcs]
+    for _src, _obj in zip(audio_stack_c_srcs, audio_stack_c_objs):
+        compile_c(_src, _obj, ['-I', str(audio_dir)])
+    audio_stack_probe_obj = OUT / 'J716fAdspProbe.o'
+    compile_cxx(audio_stack_probe_src, audio_stack_probe_obj,
+                ['-I', str(audio_dir), '-I', str(usb_dir), '-I', str(input_dir)])
+    compile_c(audio_dir / 'Opd2101AudioShim.c', OUT / 'Opd2101AudioShim.o', ['-I', str(audio_dir)])
+    audio_stack_service_obj = OUT / 'J716fAudioService.o'
+    audio_stack_service_late = OUT / 'J716fAudioService.late.o'
+    compile_cxx(audio_stack_service_src, audio_stack_service_obj, ['-I', str(audio_dir), '-I', str(usb_dir)])
+    make_late_macho(audio_stack_service_obj, audio_stack_service_late, '__GLOBAL__sub_I_J716fAudioService.cpp')
     pcie_obj = OUT / 'Opd2101Pcie.o'
     compile_cxx(pcie_src, pcie_obj, ['-I', str(probe_dir)])
     pcie_alioth_obj = OUT / 'Opd2101PcieAlioth.o'
@@ -717,7 +740,7 @@ def main() -> None:
 
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj, backlight_obj, geni_i2c_obj, audio_obj, pcie_obj, pcie_alioth_obj]
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj, backlight_obj, geni_i2c_obj, audio_obj, pcie_obj, pcie_alioth_obj, *audio_stack_c_objs, audio_stack_probe_obj, audio_stack_service_late, OUT / 'Opd2101AudioShim.o']
     if fw_obj is not None:
         members.append(fw_obj)
     members.append(battery_late)
@@ -725,7 +748,7 @@ def main() -> None:
     members.append(accel_late)
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src, *audio_stack_c_srcs, audio_stack_probe_src, audio_stack_service_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},
