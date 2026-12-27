@@ -1,0 +1,8 @@
+extern "C" const uint8_t opd2101_touch_fw01[];
+struct TouchPartition { unsigned sram, offset, last, crc; };
+constexpr TouchPartition kTouchPartitions[] = {
+    {0x0, 0x200, 0x16e4b, 0xff195d5},
+    {0x20000, 0x22000, 0xb927, 0xb256b044},
+    {0x2b928, 0x0, 0xff, 0x58f45009},
+    {0x2ba28, 0x100, 0xff, 0xcce19e55},
+};

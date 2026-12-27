@@ -421,7 +421,9 @@ def main() -> None:
     hid_probe_src = input_dir / 'J716fHidInputProbe.cpp'
     touch_state_src = input_dir / 'J716fTouchState.cpp'
     buttons_src = input_dir / 'J716fButtons.c'
-    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src):
+    touch_src = input_dir / 'Opd2101Touch.cpp'
+    geni_spi_src = input_dir / 'GeniSpi.c'
+    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src):
         require(p.is_file(), f'missing source: {p}')
 
     c_flags = [
@@ -545,6 +547,8 @@ def main() -> None:
     hid_probe_obj = OUT / 'J716fHidInputProbe.o'
     touch_state_obj = OUT / 'J716fTouchState.o'
     buttons_obj = OUT / 'J716fButtons.o'
+    touch_obj = OUT / 'Opd2101Touch.o'
+    geni_spi_obj = OUT / 'GeniSpi.o'
     compile_cxx(board_display_src, display_probe_obj, ['-I', str(OUT)])
     compile_cxx(board_keystore_src, keystore_probe_obj, ['-I', str(OUT)])
     compile_cxx(cpufreq_src, cpufreq_obj, [])
@@ -554,13 +558,29 @@ def main() -> None:
     compile_cxx(hid_probe_src, hid_probe_obj, ['-I', str(OUT), '-I', str(input_dir)])
     compile_cxx(touch_state_src, touch_state_obj, ['-I', str(input_dir)])
     compile_c(buttons_src, buttons_obj, ['-I', str(input_dir)])
+    touch_fw_blob = Path('/mnt/d/macos/porting/opd2101/cache/opd2101-nt36523-fwdt.bin')
+    touch_fw_flags = ['-I', str(input_dir)]
+    fw_obj = None
+    if touch_fw_blob.is_file():
+        fw_asm = OUT / 'Opd2101TouchFirmware.S'
+        fw_asm.write_text(
+            '.section __LASTDATA_CONST,__opd_touch_fw\n.p2align 4\n'
+            '.globl _opd2101_touch_fw01\n_opd2101_touch_fw01:\n'
+            f'.incbin "{touch_fw_blob}"\n', encoding='utf-8')
+        fw_obj = OUT / 'Opd2101TouchFirmware.o'
+        run([clang, '-target', TRIPLE, '-c', str(fw_asm), '-o', str(fw_obj)])
+        touch_fw_flags.append('-DOPD_TOUCH_FW=1')
+    compile_cxx(touch_src, touch_obj, touch_fw_flags)
+    compile_c(geni_spi_src, geni_spi_obj, ['-I', str(input_dir)])
 
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj]
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj]
+    if fw_obj is not None:
+        members.append(fw_obj)
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},

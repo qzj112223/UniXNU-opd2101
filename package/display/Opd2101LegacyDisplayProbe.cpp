@@ -37,6 +37,7 @@ extern "C" void j716f_usb_debug_probe(void);
 extern "C" void j716f_cpufreq_probe(void);
 extern "C" void j716f_hid_input_probe(void);
 extern "C" void j716f_buttons_probe(void);
+extern "C" void opd2101_touch_start(void);
 extern "C" volatile uint32_t j716f_legacy_stage;
 extern "C" volatile uint32_t j716f_legacy_frame_count;
 extern "C" volatile uint32_t j716f_legacy_swap_accepted;
@@ -351,6 +352,7 @@ void native_legacy_display_late_probe(void) {
   j716f_buttons_probe();
   j716f_usb_debug_probe();
   j716f_cpufreq_probe();
+  opd2101_touch_start();
 
   IOService *display = g_pending_display;
   if (!display) return;
