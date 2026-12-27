@@ -29,6 +29,8 @@ extern "C" {
 extern volatile uint32_t native_touch_seq, native_touch_count;
 extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
 extern void native_touch_published(void);
+// Diagnostic globals read by the USB console `touch` command (weak in Opd2101UsbStubs.cpp).
+extern volatile uint32_t native_touch_stage, native_touch_stroke_count;
 }
 
 void opd_touch_log();
@@ -113,7 +115,11 @@ unsigned clkVotes, clkMaster, clkSlave, clkEngine;
 unsigned seFirmware, seInterface, seStatus, seFifo;
 unsigned irqEdges, badHead, badTail, badKind;
 unsigned started;
-void setStage(unsigned value) { __atomic_store_n(&stage, value, __ATOMIC_RELAXED); }
+void setStage(unsigned value)
+{
+    __atomic_store_n(&stage, value, __ATOMIC_RELAXED);
+    native_touch_stage = value;
+}
 void store(unsigned &variable, unsigned value) { __atomic_store_n(&variable, value, __ATOMIC_RELAXED); }
 void increment(unsigned &value) { __atomic_add_fetch(&value, 1, __ATOMIC_RELAXED); }
 unsigned get(const unsigned &value) { return __atomic_load_n(&value, __ATOMIC_RELAXED); }
@@ -421,7 +427,7 @@ struct Controller {
             }
             last = frame;
             (void)changed;
-            if (changed || active) { opd_touch_publish(frame); increment(hidReports); }
+            if (changed || active) { opd_touch_publish(frame); increment(hidReports); native_touch_stroke_count = get(hidReports); }
         }
     }
 };
