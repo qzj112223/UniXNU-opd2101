@@ -75,7 +75,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
  	}
-@@ -3595,4 +3604,46 @@
+@@ -3595,4 +3604,130 @@
  
  	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), (int *)NULL, FALSE, FALSE,
  	           0, reason);
@@ -121,6 +121,90 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	}
 +	buf[ctx.pos] = '\0';
 +	return ctx.pos;
++}
++
++#include <sys/dirent.h>
++#include <sys/vnode.h>
++#include <sys/uio.h>
++size_t j716f_vfs_ls(const char *path, char *out, size_t cap);
++size_t
++j716f_vfs_ls(const char *path, char *out, size_t cap)
++{
++	if (!path || !out || cap < 64) {
++		return 0;
++	}
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, 0, &vp, ctx);
++	if (error) {
++		int n = snprintf(out, cap, "[usb] LS %s: err=%d\r\n", path, error);
++		return n > 0 ? ((size_t)n < cap ? (size_t)n : cap - 1) : 0;
++	}
++	size_t pos = 0;
++	char *buffer = kalloc_data(4096, Z_WAITOK);
++	uio_t uio = buffer ? uio_create(1, 0, UIO_SYSSPACE, UIO_READ) : NULL;
++	int eof = 0;
++	while (uio && !eof && pos + 64 < cap) {
++		uio_reset(uio, uio_offset(uio), UIO_SYSSPACE, UIO_READ);
++		uio_addiov(uio, CAST_USER_ADDR_T(buffer), 4096);
++		int entries = 0;
++		error = VNOP_READDIR(vp, uio, 0, &eof, &entries, ctx);
++		if (error) {
++			break;
++		}
++		size_t used = 4096 - (size_t)uio_resid(uio);
++		if (!used) {
++			break;
++		}
++		for (size_t at = 0; at + sizeof(struct dirent) - sizeof(((struct dirent *)0)->d_name) <= used && pos + 64 < cap;) {
++			const struct dirent *entry = (const struct dirent *)(buffer + at);
++			if (!entry->d_reclen) {
++				break;
++			}
++			if (entry->d_namlen > 0) {
++				int n = snprintf(out + pos, cap - pos, "[usb] %.*s\r\n", (int)entry->d_namlen, entry->d_name);
++				if (n > 0) {
++					pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
++				}
++			}
++			at += entry->d_reclen;
++		}
++	}
++	if (uio) uio_free(uio);
++	if (buffer) kfree_data(buffer, 4096);
++	vnode_put(vp);
++	if (error && pos + 40 < cap) {
++		int n = snprintf(out + pos, cap - pos, "[usb] LS_ERR: %d\r\n", error);
++		if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
++	}
++	out[pos] = '\0';
++	return pos;
++}
++size_t j716f_vfs_cat(const char *path, char *out, size_t cap);
++size_t
++j716f_vfs_cat(const char *path, char *out, size_t cap)
++{
++	if (!path || !out || cap < 64) {
++		return 0;
++	}
++	vfs_context_t ctx = vfs_context_kernel();
++	vnode_t vp = NULLVP;
++	int error = vnode_lookup(path, 0, &vp, ctx);
++	if (error) {
++		int n = snprintf(out, cap, "[usb] CAT %s: err=%d\r\n", path, error);
++		return n > 0 ? ((size_t)n < cap ? (size_t)n : cap - 1) : 0;
++	}
++	int resid = 0;
++	error = vn_rdwr(UIO_READ, vp, (caddr_t)out, (int)(cap - 1), 0, UIO_SYSSPACE, IO_NOAUTH,
++	    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++	vnode_put(vp);
++	size_t got = (error == 0) ? ((cap - 1) - (size_t)resid) : 0;
++	for (size_t i = 0; i < got; ++i) {
++		unsigned char c = (unsigned char)out[i];
++		if (c != '\r' && c != '\n' && c != '\t' && (c < 0x20 || c > 0x7e)) out[i] = '.';
++	}
++	out[got] = '\0';
++	return got;
 +}
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c

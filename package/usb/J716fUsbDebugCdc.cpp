@@ -115,6 +115,8 @@ extern uint32_t ml_outside_memory_pages __attribute__((weak_import));
 extern uint32_t ml_outside_memory_refused __attribute__((weak_import));
 extern void j716f_vm_diag_read(uint64_t out[20]) __attribute__((weak_import));
 extern size_t j716f_live_procs_snapshot(char *buf, size_t cap) __attribute__((weak_import));
+extern size_t j716f_vfs_ls(const char *path, char *out, size_t cap) __attribute__((weak_import));
+extern size_t j716f_vfs_cat(const char *path, char *out, size_t cap) __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
@@ -935,6 +937,27 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(ps_buf);
         } else {
             s.reply.writeStr("[usb] PS: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "ls ", 3) == 0) {
+        if (&j716f_vfs_ls) {
+            const char *arg = raw + 3;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            static char vfs_buf[4096];
+            j716f_vfs_ls(arg, vfs_buf, sizeof(vfs_buf));
+            s.reply.writeStr(vfs_buf);
+        } else {
+            s.reply.writeStr("[usb] LS: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "cat ", 4) == 0) {
+        if (&j716f_vfs_cat) {
+            const char *arg = raw + 4;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            static char vfs_buf[4096];
+            j716f_vfs_cat(arg, vfs_buf, sizeof(vfs_buf));
+            s.reply.writeStr(vfs_buf);
+            s.reply.writeStr("\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAT: unavailable\r\n");
         }
     } else if (strEq(raw, "procs")) {
         J716fProcExitStat snap[48] = {};
