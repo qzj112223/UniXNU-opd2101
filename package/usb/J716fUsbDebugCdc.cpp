@@ -118,6 +118,7 @@ extern size_t j716f_live_procs_snapshot(char *buf, size_t cap) __attribute__((we
 extern size_t j716f_vfs_ls(const char *path, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_vfs_cat(const char *path, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_threads_dump(int pid, char *out, size_t cap) __attribute__((weak_import));
+extern size_t j716f_umem_dump(int pid, uint64_t addr, unsigned len, char *out, size_t cap) __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
@@ -957,6 +958,45 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             }
         } else {
             s.reply.writeStr("[usb] THREADS: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "umem ", 5) == 0) {
+        if (&j716f_umem_dump) {
+            const char *arg = raw + 5;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            int pid = 0;
+            while (*arg >= '0' && *arg <= '9') {
+                pid = pid * 10 + (*arg - '0');
+                ++arg;
+            }
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            uint64_t addr = 0;
+            if (arg[0] == '0' && (arg[1] == 'x' || arg[1] == 'X')) arg += 2;
+            while (*arg) {
+                char c = *arg;
+                unsigned v;
+                if (c >= '0' && c <= '9') v = (unsigned)(c - '0');
+                else if (c >= 'a' && c <= 'f') v = (unsigned)(c - 'a' + 10);
+                else if (c >= 'A' && c <= 'F') v = (unsigned)(c - 'A' + 10);
+                else break;
+                addr = (addr << 4) | v;
+                ++arg;
+            }
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            unsigned len = 0;
+            while (*arg >= '0' && *arg <= '9') {
+                len = len * 10 + (unsigned)(*arg - '0');
+                ++arg;
+            }
+            if (len == 0) len = 64;
+            if (pid > 0 && addr) {
+                static char um_buf[4096];
+                j716f_umem_dump(pid, addr, len, um_buf, sizeof(um_buf));
+                s.reply.writeStr(um_buf);
+            } else {
+                s.reply.writeStr("[usb] UMEM: usage: umem <pid> <hexaddr> [len]\r\n");
+            }
+        } else {
+            s.reply.writeStr("[usb] UMEM: unavailable\r\n");
         }
     } else if (strncmp(raw, "ls ", 3) == 0) {
         if (&j716f_vfs_ls) {
