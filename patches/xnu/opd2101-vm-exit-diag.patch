@@ -75,7 +75,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
  	}
-@@ -3595,4 +3604,146 @@
+@@ -3595,4 +3604,152 @@
  
  	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), (int *)NULL, FALSE, FALSE,
  	           0, reason);
@@ -207,6 +207,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	return got;
 +}
 +size_t j716f_threads_dump_task(task_t task, char *out, size_t cap);
++uint32_t j716f_shared_region_slide(task_t task);
 +size_t
 +j716f_threads_dump(int pid, char *out, size_t cap)
 +{
@@ -218,9 +219,14 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +		int n = snprintf(out, cap, "[usb] THREADS %d: not found\r\n", pid);
 +		return n > 0 ? ((size_t)n < cap ? (size_t)n : cap - 1) : 0;
 +	}
-+	size_t n = j716f_threads_dump_task(proc_task(p), out, cap);
++	task_t task = proc_task(p);
++	size_t pos = 0;
++	int n = snprintf(out, cap, "[usb] THREADS_SLIDE pid=%d slide=0x%x\r\n", pid,
++	    j716f_shared_region_slide(task));
++	if (n > 0) pos = ((size_t)n < cap) ? (size_t)n : (cap - 1);
++	if (pos + 64 < cap) pos += j716f_threads_dump_task(task, out + pos, cap - pos);
 +	proc_rele(p);
-+	return n;
++	return pos;
 +}
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
@@ -291,4 +297,29 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	task_unlock(task);
 +	out[pos] = '\0';
 +	return pos;
++}
+--- a/osfmk/vm/vm_shared_region.c
++++ b/osfmk/vm/vm_shared_region.c
+@@ -4040,3 +4040,22 @@ vm_shared_region_root_dir(
+ 	vm_shared_region_unlock();
+ 	return vnode;
+ }
++
++/* OPD2101 bring-up: expose the dyld shared region slide for the USB console. */
++uint32_t j716f_shared_region_slide(task_t task);
++uint32_t
++j716f_shared_region_slide(task_t task)
++{
++	uint32_t slide = 0;
++	vm_shared_region_t sr;
++
++	if (!task) {
++		return 0;
++	}
++	sr = vm_shared_region_get(task);
++	if (sr) {
++		slide = sr->sr_slide;
++		vm_shared_region_deallocate(sr);
++	}
++	return slide;
 +}
