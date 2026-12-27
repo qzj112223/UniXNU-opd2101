@@ -94,12 +94,16 @@ def plist_command(*args, timeout=30):
 
 def attachment_store(attached):
     entities = attached.get('system-entities', [])
-    require(entities and isinstance(entities[0], dict), 'No first image attachment entity')
-    device = entities[0].get('dev-entry', '')
-    # Preserve the old first-whole-disk rule. Do not infer a parent by prefix or
-    # select a partition/synthesized device to make an unmatched result pass.
-    require(re.fullmatch(r'/dev/disk\d+', device), 'First image entity is not a whole disk')
-    return device.removeprefix('/dev/')
+    require(entities and isinstance(entities[0], dict), 'No image attachment entities')
+    # macOS hdiutil may return the synthesized APFS container before the physical
+    # whole disk. Prefer whole disks that are not the APFS container UUID.
+    whole = [e for e in entities if isinstance(e, dict) and
+             re.fullmatch(r'/dev/disk\d+', e.get('dev-entry', ''))]
+    physical = [e for e in whole if
+                e.get('content-hint') != 'EF57347C-0000-11AA-AA11-00306543ECAC']
+    candidates = physical if len(physical) == 1 else whole
+    require(candidates, 'Image attachment has no whole disk entity')
+    return candidates[0]['dev-entry'].removeprefix('/dev/')
 
 
 def owned_image(raw, store, timeout=30):
