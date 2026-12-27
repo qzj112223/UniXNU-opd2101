@@ -214,3 +214,21 @@
     };
 };
 
+/*
+ * Kryo 585 E/P split for UniXNU's Edge scheduler: 4x Cortex-A55 (cpu0..3) are
+ * the efficiency cluster, the 3x Cortex-A77 + 1x Cortex-A77 prime
+ * (cpu4..7) are the performance cluster. The ADT generator turns
+ * unixnu,cluster-type into the per-CPU "cluster-type" u32 that XNU's
+ * ml_cpu_get_info() reads (osfmk/arm64/machine_routines.c); without it every
+ * core is CLUSTER_TYPE_SMP and the Edge scheduler matrix can leave parked
+ * workqueue workers un-admitted (elish Run71 -> Run72 workqueue admission).
+ */
+&cpu0 { unixnu,cluster-type = "E"; };
+&cpu1 { unixnu,cluster-type = "E"; };
+&cpu2 { unixnu,cluster-type = "E"; };
+&cpu3 { unixnu,cluster-type = "E"; };
+&cpu4 { unixnu,cluster-type = "P"; };
+&cpu5 { unixnu,cluster-type = "P"; };
+&cpu6 { unixnu,cluster-type = "P"; };
+&cpu7 { unixnu,cluster-type = "P"; };
+
