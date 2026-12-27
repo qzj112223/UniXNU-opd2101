@@ -409,6 +409,12 @@ extern "C" void opd2101_audio_start(void)
 }
 
 // --- USB console hooks (audio / audio.amp) -----------------------------------
+
+extern "C" int opd2101_tfa_amps_ready(void)
+{
+    return (load(gAmpFound[0]) && load(gAmpFound[1]) && load(gAmpFound[2]) && load(gAmpFound[3])) ? 1 : 0;
+}
+
 extern "C" int opd2101_audio_amp_probe_now(void)
 {
     audioProbeAmps(true);

@@ -1441,6 +1441,8 @@ int csRunProgram(uint8_t addr, const J716fCsStep *steps, unsigned count,
     return 0;
 }
 
+extern "C" int opd2101_tfa_amps_ready(void);
+
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
     if (rc != 0) return rc;
@@ -1465,7 +1467,12 @@ int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
         a.present = (a.lastRc == 0 && (a.devid & CS35L41_DEVID_MASK) == CS35L41_DEVID_EXPECTED);
         if (a.present) ++g.ampsFound;
     }
-    return g.ampsFound > 0u ? 0 : -19;
+    if (g.ampsFound > 0u) return 0;
+    /* OPD2101: the speakers are 4x TFA9874 on i2c 0x34..0x37 (driver in Opd2101Audio.cpp),
+     * not the 4x CS35L41 @0x40..0x43 this probe looks for. Let the audio service start
+     * when the TFA9874 set has been detected. */
+    if (opd2101_tfa_amps_ready()) return 0;
+    return -19;
 }
 
 /* ---- Configure TLMM WEST Primary MI2S pins (GPIO 138..141, func 1, 8mA) ---- */
