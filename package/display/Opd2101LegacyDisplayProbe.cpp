@@ -33,6 +33,8 @@ extern "C" bool native_gop_gpu_offer(IOService *presenter, void *display,
                                      uint32_t width, uint32_t height, uint32_t format);
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
 extern "C" void opd2101_keystore_probe(void);
+extern "C" void j716f_usb_debug_probe(void);
+extern "C" void j716f_cpufreq_probe(void);
 
 namespace {
 IOService *g_pending_display = nullptr;
@@ -310,6 +312,8 @@ void native_legacy_display_probe(void) {
 
 void native_legacy_display_late_probe(void) {
   opd2101_keystore_probe();
+  j716f_usb_debug_probe();
+  j716f_cpufreq_probe();
 
   IOService *display = g_pending_display;
   if (!display) return;

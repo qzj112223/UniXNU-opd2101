@@ -309,13 +309,41 @@ def main() -> None:
         probe_dir.mkdir(parents=True, exist_ok=True)
         for name in ('Opd2101LegacyDisplayProbe.cpp', 'Opd2101KeyStoreProbe.cpp'):
             shutil.copyfile(src_probe / name, probe_dir / name)
+    power_dir = ROOT / 'package/power'
+    usb_dir = ROOT / 'package/usb'
+    src_power = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/power')
+    src_usb = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/usb')
+    if src_power.is_dir():
+        power_dir.mkdir(parents=True, exist_ok=True)
+        for p in src_power.iterdir():
+            if p.is_file():
+                shutil.copyfile(p, power_dir / p.name)
+    if src_usb.is_dir():
+        usb_dir.mkdir(parents=True, exist_ok=True)
+        for p in src_usb.iterdir():
+            if p.is_file():
+                shutil.copyfile(p, usb_dir / p.name)
     board_display_src = probe_dir / 'Opd2101LegacyDisplayProbe.cpp'
     board_keystore_src = probe_dir / 'Opd2101KeyStoreProbe.cpp'
-    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src):
+    cpufreq_src = power_dir / 'J716fCpuFreq.cpp'
+    rpmh_src = usb_dir / 'J716fQcomRpmh.c'
+    usb_cdc_src = usb_dir / 'J716fUsbDebugCdc.cpp'
+    usb_stubs_src = usb_dir / 'Opd2101UsbStubs.cpp'
+    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src):
         require(p.is_file(), f'missing source: {p}')
+
+    c_flags = [
+        f for f in common_flags
+        if not f.startswith(('-std=c++', '-std=gnu++', '-fno-rtti', '-fno-exceptions', '-fapple-kext', '-nostdinc++', '-xc++', '-stdlib='))
+        and f not in ('c++', '-Wno-c++98-compat', '-Wno-c++98-compat-pedantic', '-Wno-c++-compat', '-Wno-exit-time-destructors', '-Wno-global-constructors', '-Wno-old-style-cast')
+    ]
 
     def compile_cxx(src: Path, obj: Path, extra: list[str]) -> None:
         cmd = [cc, '-xc++', str(src), '-o', str(obj), *common_flags, '-Wno-error', *extra]
+        run(cmd, cwd=cwd)
+
+    def compile_c(src: Path, obj: Path, extra: list[str]) -> None:
+        cmd = [cc, '-xc', str(src), '-o', str(obj), *c_flags, '-Wno-error', *extra]
         run(cmd, cwd=cwd)
 
     # 1. Stage OPD2101 1600x2560 GOP constants (stride = 0x1900) into staged copy.
@@ -385,18 +413,26 @@ def main() -> None:
     compile_cxx(keystore_src, keystore_obj, ['-DVNODE_LOOKUP_NOFOLLOW_ANY=0x01', '-I', str(keystore_src.parent)])
     make_late_macho(keystore_obj, keystore_late, '__GLOBAL__sub_I_NativeKeyStoreEvents.cpp')
 
-    # 4. Compile OPD2101 probes
+    # 4. Compile OPD2101 probes + SM8250 EPSS CPUfreq + USB CDC-ACM diagnostic terminal
     display_probe_obj = OUT / 'Opd2101LegacyDisplayProbe.o'
     keystore_probe_obj = OUT / 'Opd2101KeyStoreProbe.o'
+    cpufreq_obj = OUT / 'J716fCpuFreq.o'
+    rpmh_obj = OUT / 'J716fQcomRpmh.o'
+    usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
+    usb_stubs_obj = OUT / 'Opd2101UsbStubs.o'
     compile_cxx(board_display_src, display_probe_obj, ['-I', str(OUT)])
     compile_cxx(board_keystore_src, keystore_probe_obj, ['-I', str(OUT)])
+    compile_cxx(cpufreq_src, cpufreq_obj, [])
+    compile_c(rpmh_src, rpmh_obj, ['-I', str(usb_dir)])
+    compile_cxx(usb_cdc_src, usb_cdc_obj, ['-I', str(usb_dir)])
+    compile_cxx(usb_stubs_src, usb_stubs_obj, [])
 
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, display_probe_obj, keystore_probe_obj]
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj]
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},

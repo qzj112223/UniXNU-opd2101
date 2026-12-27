@@ -142,6 +142,9 @@ kernel_args = [
   "validation_disables=0x11040",
   "opd2101-skip-setup=1",
   "no-lc=1",
+  "j716f-earlylog=1",
+  "j716f-usb=1",
+  "cpufreq=4",
   "data-persist=2",
 ]
 trust_cache_sha256 = [
@@ -167,6 +170,19 @@ owned_memory_size = 0x100000000
 
 [adt.product.string]
 artwork-display-gamut = "sRGB"
+
+[adt.product.u32]
+thin-bezel = 1
+
+[adt.buttons.string]
+compatible = "buttons"
+device_type = "buttons"
+
+[adt.buttons.strings]
+button-names = ["hold", "voldown", "volup"]
+
+[adt.buttons.u32]
+home-button-type = 2
 
 [adt.defaults.u32]
 sleep-disabled = 1
