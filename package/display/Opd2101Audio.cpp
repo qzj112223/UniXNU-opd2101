@@ -66,6 +66,7 @@ constexpr unsigned kResetPins[4] = {24, 26, 61, 131}; // matches kAmpAddrs order
 constexpr uint8_t kRegRevision = 0x03;
 
 unsigned gStage, gAmpFound[4], gAmpRev[4], gAmpFirst[4], gAmpSecond[4];
+unsigned gAmpSt0[4], gAmpSt1[4], gAmp47[4], gAmp40[4], gAmpInit[4];
 unsigned gErrors, gStarted;
 unsigned gClockVotes, gClockCfg;
 
@@ -264,6 +265,32 @@ void audioProbeAmps(bool doReset)
         store(gAmpFound[i], present ? 1 : 0);
         IOLog("OPD2101 audio: amp 0x%02x rev1=%04x rev2=%04x ok=%d present=%d\n", addr,
               ok1 ? first : 0xffff, ok2 ? second : 0xffff, ok2 ? 1 : 0, present ? 1 : 0);
+        if (!present) continue;
+
+        // Phase B: I2C register-block reset (SYS_CTRL.I2CR, self-clearing), then
+        // the minimal TFA9890-style init: unlock 0x40, write 0x47, lock back.
+        uint16_t st0 = 0xffff, st1 = 0xffff, r47 = 0xffff, r40 = 0xffff;
+        const bool resetOk = ampWrite16(addr, 0x09, 0x0002);
+        const bool readOk = ampRead16(addr, 0x00, st0) && ampRead16(addr, 0x01, st1);
+        const bool unlockOk = ampWrite16(addr, 0x40, 0x5A6B);
+        const bool write47Ok = ampWrite16(addr, 0x47, 0x7BE1);
+        const bool read47Ok = ampRead16(addr, 0x47, r47);
+        (void)ampWrite16(addr, 0x40, 0x0000);
+        (void)ampRead16(addr, 0x40, r40);
+        store(gAmpSt0[i], st0);
+        store(gAmpSt1[i], st1);
+        store(gAmp47[i], r47);
+        store(gAmp40[i], r40);
+        unsigned flags = 0;
+        if (resetOk) flags |= 1u;
+        if (readOk) flags |= 2u;
+        if (unlockOk) flags |= 4u;
+        if (write47Ok) flags |= 8u;
+        if (read47Ok) flags |= 16u;
+        if (read47Ok && r47 == 0x7BE1) flags |= 32u;
+        store(gAmpInit[i], flags);
+        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x r47=%04x r40=%04x\n", addr, flags,
+              st0, st1, r47, r40);
     }
     store(gStage, 3);
 }
@@ -303,4 +330,11 @@ extern "C" void j716f_adsp_snapshot(char *out, size_t cap)
              load(gAmpRev[0]), load(gAmpRev[1]), load(gAmpRev[2]), load(gAmpRev[3]),
              load(gAmpFirst[0]), load(gAmpFirst[1]), load(gAmpFirst[2]), load(gAmpFirst[3]),
              load(gErrors), load(gClockVotes), load(gClockCfg));
+    snprintf(out + strlen(out), cap - strlen(out),
+             "[usb] AUDIO_INIT: flags=%x,%x,%x,%x st0=%04x,%04x,%04x,%04x st1=%04x,%04x,%04x,%04x r47=%04x,%04x,%04x,%04x r40=%04x,%04x,%04x,%04x\r\n",
+             load(gAmpInit[0]), load(gAmpInit[1]), load(gAmpInit[2]), load(gAmpInit[3]),
+             load(gAmpSt0[0]), load(gAmpSt0[1]), load(gAmpSt0[2]), load(gAmpSt0[3]),
+             load(gAmpSt1[0]), load(gAmpSt1[1]), load(gAmpSt1[2]), load(gAmpSt1[3]),
+             load(gAmp47[0]), load(gAmp47[1]), load(gAmp47[2]), load(gAmp47[3]),
+             load(gAmp40[0]), load(gAmp40[1]), load(gAmp40[2]), load(gAmp40[3]));
 }
