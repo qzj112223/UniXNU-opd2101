@@ -129,6 +129,17 @@ kernel_args = [
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "aks=1",
+  "aks-sls=3",
+  "smp=1",
+  "armcpu-self-ipi=1",
+  "armcpu-edge=1",
+  "-apfs_shared_datavolume",
+  "-no_slto_panic",
+  "disable-watchdogd=1",
+  "lite=1",
+  "vm_compressor=4",
+  "vm_max_num_swap_files=8",
+  "validation_disables=0x11040",
   "data-persist=2",
 ]
 trust_cache_sha256 = [
