@@ -48,7 +48,6 @@ __attribute__((weak)) void j716f_slpi_snapshot(char *, size_t) {}
 __attribute__((weak)) int j716f_slpi_stream_now(void) { return -1; }
 __attribute__((weak)) int j716f_slpi_suid_now(void) { return -1; }
 __attribute__((weak)) int j716f_slpi_survey_now(void) { return -1; }
-__attribute__((weak)) uint32_t j716f_vm_diag_read(char *, uint32_t) { return 0; }
 __attribute__((weak)) int j716f_wcn_bt_fw_scan_now(void) { return -1; }
 __attribute__((weak)) int j716f_wcn_bt_probe_now(void) { return -1; }
 __attribute__((weak)) int j716f_wcn_bt_service_start(void) { return -1; }

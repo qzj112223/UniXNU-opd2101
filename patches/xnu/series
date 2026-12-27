@@ -5,3 +5,4 @@ opd2101-earlylog-console.patch
 opd2101-owner-root-trust.patch
 opd2101-skip-setup.patch
 opd2101-union-statfs-fsid.patch
+opd2101-vm-exit-diag.patch
