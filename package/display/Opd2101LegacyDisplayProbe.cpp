@@ -495,9 +495,9 @@ __attribute__((weak)) void native_adreno_register_display_wake(void (*)(void *),
 __attribute__((weak)) bool native_adreno_ring_done_lockfree(uint32_t *, uint32_t *) { return false; }
 __attribute__((weak)) void native_adreno_scanout_released(void) {}
 __attribute__((weak)) bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
-__attribute__((weak)) void native_aks_call_detail(uint32_t, int32_t, uint32_t, uint32_t, const void *, uint32_t) {}
-__attribute__((weak)) void native_aks_per_user_not_found(uint32_t) {}
-__attribute__((weak)) uint32_t native_aks_soft_screen_lock(void) { return 0; }
+__attribute__((weak)) void native_aks_call_detail(uint32_t, uint32_t, uint64_t, int32_t) {}
+__attribute__((weak)) int native_aks_per_user_not_found(void) { return 0; }
+__attribute__((weak)) int native_aks_soft_screen_lock(void) { return 0; }
 __attribute__((weak)) bool native_dpu_query_ubwc_surface(void *, void *) { return false; }
 __attribute__((weak)) void *native_dpu_retain_ubwc_companion(void *) { return nullptr; }
 __attribute__((weak)) void native_dpu_set_scanout_slot(uint32_t, uint64_t) {}

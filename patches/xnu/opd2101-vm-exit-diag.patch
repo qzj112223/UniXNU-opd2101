@@ -75,7 +75,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
  	}
-@@ -3595,4 +3604,42 @@
+@@ -3595,4 +3604,46 @@
  
  	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), (int *)NULL, FALSE, FALSE,
  	           0, reason);
@@ -92,10 +92,14 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +{
 +	struct opd2101_ps_ctx *c = (struct opd2101_ps_ctx *)arg;
 +	c->count++;
-+	if (c->pos + 64 < c->cap) {
++	if (c->pos + 80 < c->cap) {
++		struct timeval ut = {0, 0}, st = {0, 0};
++		calcru(p, &ut, &st, NULL);
++		uint64_t ms = (uint64_t)(ut.tv_sec + st.tv_sec) * 1000ULL +
++		    (uint64_t)(ut.tv_usec + st.tv_usec) / 1000ULL;
 +		int n = snprintf(c->buf + c->pos, c->cap - c->pos,
-+		    "[usb] PS: pid=%d ppid=%d st=%u %s\r\n",
-+		    proc_getpid(p), proc_ppid(p), (unsigned)p->p_stat, p->p_name);
++		    "[usb] PS: pid=%d st=%u cpu=%llums %s\r\n",
++		    proc_getpid(p), (unsigned)p->p_stat, (unsigned long long)ms, p->p_name);
 +		if (n > 0) {
 +			c->pos += ((size_t)n < c->cap - c->pos) ? (size_t)n : (c->cap - c->pos - 1);
 +		}

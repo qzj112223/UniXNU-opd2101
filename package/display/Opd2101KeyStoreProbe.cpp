@@ -74,7 +74,7 @@ void native_aks_opened(void) {
 
 void native_aks_call(uint32_t selector, int32_t result) {
   const uint32_t calls = __atomic_fetch_add(&opd2101_aks_calls, 1U, __ATOMIC_RELAXED) + 1U;
-  if (result != 0 && calls <= 32) {
+  if (calls <= 24 || (result != 0 && calls <= 64)) {
     IOLog("[OPD2101 aks] selector=%u rc=0x%x (calls=%u)\n", selector, static_cast<unsigned>(result), calls);
   }
 }
