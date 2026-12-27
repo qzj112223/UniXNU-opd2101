@@ -1,0 +1,306 @@
+// SPDX-License-Identifier: BSD-2-Clause-Patent
+// OPD2101 (OPPO Pad 1) audio: 4x NXP TFA98xx (TFA9874) smart amps on
+// QUPv3_0 SE4 (i2c@990000, "i2c2") at 0x34/0x35/0x36/0x37.
+//
+// Stock DT facts (dtb_36.dts:17358-17412, 10809-10822):
+//   - i2c@990000: qupv3_se4_i2c, pins gpio8 SDA / gpio9 SCL (north tile),
+//     function "qup4" = slot 1 (0x04: drive 2 mA, no pull), no interrupt.
+//   - reset-gpio per amp: 26 (0x35), 24 (0x34), 61 (0x37), 131 (0x36),
+//     all on the south TLMM tile, active high in the DT flags.
+//   - vdd = PM8150 S4 1.8 V (left on by the boot loader; not touched here).
+//   - TFA98xx I2C: 8-bit register address, 16-bit big-endian value.
+//
+// This file is Phase A: bring the SE clock up, pulse the reset lines and read
+// the revision register 0x03 (twice: the first read only clocks the chip out of
+// its initial state, mainline tfa989x does the same).  No DSP/firmware, no
+// playback yet.
+#include "GeniI2c.h"
+
+#include <IOKit/IOLib.h>
+#include <IOKit/IOMemoryDescriptor.h>
+#include <kern/thread.h>
+#include <libkern/c++/OSSharedPtr.h>
+#include <pexpert/pexpert.h>
+#include <stdint.h>
+#include <string.h>
+
+namespace {
+
+struct Mmio {
+    OSSharedPtr<IOMemoryMap> mapping;
+    uintptr_t base = 0;
+    bool map(uint64_t pa, size_t length)
+    {
+        auto memory = IOMemoryDescriptor::withPhysicalAddress(pa, length, kIODirectionInOut);
+        if (!memory) return false;
+        mapping = OSSharedPtr<IOMemoryMap>(memory->map(kIOMapAnywhere | kIOMapInhibitCache), OSNoRetain);
+        memory->release();
+        if (mapping) base = mapping->getVirtualAddress();
+        return base != 0;
+    }
+    uint32_t read(unsigned offset) const { return *reinterpret_cast<volatile uint32_t *>(base + offset); }
+    void write(unsigned offset, uint32_t value)
+    {
+        *reinterpret_cast<volatile uint32_t *>(base + offset) = value;
+        asm volatile("dsb sy" ::: "memory");
+    }
+};
+
+uint32_t ioRead(void *ctx, uint32_t reg) { return static_cast<Mmio *>(ctx)->read(reg); }
+void ioWrite(void *ctx, uint32_t reg, uint32_t value) { static_cast<Mmio *>(ctx)->write(reg, value); }
+
+// QUPv3_0 SE4 (i2c@990000); GCC wrap0 s4: vote 0x52008 bit 14, halt 0x174cc,
+// RCG 0x174d0 (page 0x117000 -> offsets 0x4cc / 0x4d0); m_ahb/s_ahb: bits 6/7,
+// halts 0x17004 / 0x17008 (offsets 0x004 / 0x008).
+constexpr unsigned kSeBase = 0x990000, kSeSize = 0x4000;
+constexpr unsigned kGccVoteBase = 0x152000, kGccVote = 0x008;
+constexpr uint32_t kVoteS4 = 1u << 14, kVoteMAhb = 1u << 6, kVoteSAhb = 1u << 7;
+constexpr uint32_t kVoteBits = kVoteS4 | kVoteMAhb | kVoteSAhb;
+constexpr unsigned kGccClockBase = 0x117000;
+constexpr unsigned kHaltMAhb = 0x004, kHaltSAhb = 0x008, kHaltS4 = 0x4cc, kRcgS4 = 0x4d0;
+constexpr unsigned kPinBase = 0xf908000; // gpio8 at +0, gpio9 at +0x1000 (north tile)
+constexpr unsigned kSouthTlmmBase = 0xf500000;
+
+constexpr uint8_t kAmpAddrs[4] = {0x34, 0x35, 0x36, 0x37};
+constexpr unsigned kResetPins[4] = {24, 26, 61, 131}; // matches kAmpAddrs order
+constexpr uint8_t kRegRevision = 0x03;
+
+unsigned gStage, gAmpFound[4], gAmpRev[4], gAmpFirst[4], gAmpSecond[4];
+unsigned gErrors, gStarted;
+unsigned gClockVotes, gClockCfg;
+
+uint32_t gAudioIoRead(void *ctx, uint32_t reg) { return ioRead(ctx, reg); }
+
+void store(unsigned &v, unsigned x) { __atomic_store_n(&v, x, __ATOMIC_RELAXED); }
+unsigned load(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); }
+void increment(unsigned &v) { __atomic_add_fetch(&v, 1, __ATOMIC_RELAXED); }
+
+inline bool clocksReady(uint32_t votes, uint32_t master, uint32_t slave, uint32_t engine)
+{
+    constexpr uint32_t off = 1u << 31;
+    constexpr uint32_t slaveHardwareGate = 1u << 1;
+    return (votes & kVoteBits) == kVoteBits && !((master | engine) & off) &&
+           (!(slave & off) || (slave & slaveHardwareGate));
+}
+
+constexpr uint32_t kXoDivMask = 0x371f;
+
+struct AudioState {
+    Mmio se, vote, clocks, pins;
+    Mmio reset[4];
+    GeniI2c i2c{};
+    bool ioReady = false;
+    bool clocksUp = false;
+    bool pinsOk = false;
+    bool rcgChanged = false;
+    uint32_t oldRcg = 0;
+    uint32_t oldPins[2]{};
+    bool i2cReady = false;
+    uint8_t i2cAddr = 0;
+} gA;
+
+bool waitDone(GeniI2c &i2c, unsigned budgetUs)
+{
+    for (unsigned spent = 0; spent <= budgetUs; spent += 5) {
+        const int ev = geni_i2c_poll(&i2c);
+        if (ev == GeniDone) return true;
+        if (ev == GeniFailed) return false;
+        IODelay(5);
+    }
+    return geni_i2c_timeout(&i2c) == GeniDone;
+}
+
+unsigned gPrepLogged;
+
+bool ampSelect(uint8_t addr)
+{
+    if (gA.i2cReady && gA.i2cAddr == addr) return true;
+    GeniIo io = {gAudioIoRead, ioWrite, &gA.se};
+    if (geni_i2c_prepare(&gA.i2c, &io, addr, nullptr) == 0) {
+        gA.i2cAddr = addr;
+        gA.i2cReady = true;
+        return true;
+    }
+    if (gPrepLogged < 4) {
+        ++gPrepLogged;
+        IOLog("OPD2101 audio: prepare 0x%02x failed rev=%08x ifdis=%08x clkcfg=%08x scl=%08x st=%08x\n", addr,
+              gA.se.read(0x68), gA.se.read(0x64), gA.se.read(0x48), gA.se.read(0x278), gA.se.read(0x40));
+    }
+    // Fall back to the standard 400 kHz @ 19.2 MHz GENI I2C configuration and retry.
+    gA.se.write(0x7c, 0);
+    gA.se.write(0x48, (2u << 4) | 1u);
+    gA.se.write(0x278, (5u << 20) | (11u << 10) | 22u);
+    if (geni_i2c_prepare(&gA.i2c, &io, addr, nullptr) == 0) {
+        gA.i2cAddr = addr;
+        gA.i2cReady = true;
+        return true;
+    }
+    return false;
+}
+
+bool ampWrite16(uint8_t addr, uint8_t reg, uint16_t value)
+{
+    if (!ampSelect(addr)) return false;
+    const uint8_t bytes[3] = {reg, static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
+    if (geni_i2c_start_write_bytes(&gA.i2c, bytes, 3) != 0) { increment(gErrors); return false; }
+    if (!waitDone(gA.i2c, 20000)) { increment(gErrors); return false; }
+    return true;
+}
+
+bool ampRead16(uint8_t addr, uint8_t reg, uint16_t &value)
+{
+    if (!ampSelect(addr)) return false;
+    const uint8_t cmd[1] = {reg};
+    if (geni_i2c_start_read_bytes(&gA.i2c, cmd, 1, 2) != 0) { increment(gErrors); return false; }
+    if (!waitDone(gA.i2c, 20000)) { increment(gErrors); return false; }
+    // FIFO word: first byte on the wire in bits 7:0 (big-endian value).
+    value = static_cast<uint16_t>(((gA.i2c.rx & 0xffu) << 8) | ((gA.i2c.rx >> 8) & 0xffu));
+    return true;
+}
+
+void resetPulse(unsigned idx)
+{
+    Mmio &m = gA.reset[idx];
+    const unsigned pin = kResetPins[idx];
+    unsigned off = 0; // mapped per-pin page (0xf500000 + pin*0x1000)
+    (void)off;
+    // GPIO: function 0 (gpio), output enable bit 9; IN_OUT bit 0 is the level.
+    uint32_t cfg = m.read(0) & ~0x3ffu;
+    cfg |= 1u << 9;
+    m.write(0, cfg);
+    m.write(4, 1);           // assert (DT: active high)
+    IOSleep(3);
+    m.write(4, 0);           // release
+    IOSleep(8);
+    IOLog("OPD2101 audio: reset gpio%u pulsed (cfg=%08x)\n", pin, m.read(0));
+}
+
+bool audioPrepareIo()
+{
+    if (gA.ioReady) return true;
+    if (!gA.se.map(kSeBase, kSeSize) || !gA.vote.map(kGccVoteBase, 0x1000) ||
+        !gA.clocks.map(kGccClockBase, 0x1000) || !gA.pins.map(kPinBase, 0x2000)) {
+        IOLog("OPD2101 audio: mmio map failed\n");
+        return false;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!gA.reset[i].map(kSouthTlmmBase + uint64_t(kResetPins[i]) * 0x1000u, 0x1000)) {
+            IOLog("OPD2101 audio: reset gpio%u map failed\n", kResetPins[i]);
+            return false;
+        }
+    }
+    gA.ioReady = true;
+    return true;
+}
+
+bool audioClockUp()
+{
+    gA.vote.write(kGccVote, gA.vote.read(kGccVote) | kVoteBits);
+    uint32_t votes = 0, master = 0, slave = 0, engine = 0;
+    bool ready = false;
+    for (unsigned i = 0;; ++i) {
+        votes = gA.vote.read(kGccVote);
+        master = gA.clocks.read(kHaltMAhb);
+        slave = gA.clocks.read(kHaltSAhb);
+        engine = gA.clocks.read(kHaltS4);
+        ready = clocksReady(votes, master, slave, engine);
+        if (ready || i == 999) break;
+        IODelay(1);
+    }
+    store(gClockVotes, votes);
+    if (!ready) IOLog("OPD2101 audio: s4 clock not ready votes=%08x m=%08x s=%08x e=%08x\n", votes, master, slave, engine);
+    gA.clocksUp = ready;
+    // RCG on XO / 1, same dance as the touch / backlight drivers.
+    const uint32_t cfg = gA.clocks.read(kRcgS4 + 4);
+    store(gClockCfg, cfg);
+    if ((cfg & kXoDivMask) != 1) {
+        const uint32_t dfs = gA.clocks.read(kRcgS4 + 0x14);
+        bool ok = false;
+        if (dfs & 1) {
+            for (unsigned l = 0; l < 8; ++l)
+                if ((gA.clocks.read(kRcgS4 + 0x1c + 4 * l) & kXoDivMask) == 1) { ok = true; break; }
+        } else if (!(gA.clocks.read(kRcgS4) & 1)) {
+            gA.oldRcg = cfg;
+            gA.rcgChanged = true;
+            gA.clocks.write(kRcgS4 + 4, (cfg & ~kXoDivMask) | 1);
+            gA.clocks.write(kRcgS4, gA.clocks.read(kRcgS4) | 1);
+            for (unsigned i = 0; i < 1000 && !ok; ++i) {
+                if (!(gA.clocks.read(kRcgS4) & 1)) ok = (gA.clocks.read(kRcgS4 + 4) & kXoDivMask) == 1;
+                else IODelay(1);
+            }
+        } else {
+            ok = true;
+        }
+        if (!ok) IOLog("OPD2101 audio: rcg s4 not on XO/1 (cfg=%08x)\n", cfg);
+    }
+    // gpio8 / gpio9 -> qup4 (slot 1) 2 mA.
+    gA.oldPins[0] = gA.pins.read(0);
+    gA.oldPins[1] = gA.pins.read(0x1000);
+    gA.pins.write(0, (gA.oldPins[0] & ~0x3ffu) | 0x04);
+    gA.pins.write(0x1000, (gA.oldPins[1] & ~0x3ffu) | 0x04);
+    gA.pinsOk = true;
+    IOLog("OPD2101 audio: gpio8 %08x -> %08x, gpio9 %08x -> %08x\n", gA.oldPins[0], gA.pins.read(0),
+          gA.oldPins[1], gA.pins.read(0x1000));
+    return true;
+}
+
+void audioProbeAmps(bool doReset)
+{
+    store(gStage, 1);
+    if (!audioPrepareIo()) return;
+    audioClockUp();
+    store(gStage, 2);
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        if (doReset) resetPulse(i);
+        uint16_t first = 0, second = 0;
+        gA.i2cReady = false; // re-prepare per address
+        const bool ok1 = ampRead16(addr, kRegRevision, first);
+        const bool ok2 = ok1 ? ampRead16(addr, kRegRevision, second) : false;
+        store(gAmpFirst[i], ok1 ? first : 0xffff);
+        store(gAmpSecond[i], ok2 ? second : 0xffff);
+        const bool present = ok2 && second != 0 && second != 0xffff;
+        store(gAmpRev[i], ok2 ? second : 0);
+        store(gAmpFound[i], present ? 1 : 0);
+        IOLog("OPD2101 audio: amp 0x%02x rev1=%04x rev2=%04x ok=%d present=%d\n", addr,
+              ok1 ? first : 0xffff, ok2 ? second : 0xffff, ok2 ? 1 : 0, present ? 1 : 0);
+    }
+    store(gStage, 3);
+}
+
+void audioThread(void *, wait_result_t)
+{
+    IOSleep(600);
+    audioProbeAmps(true);
+    thread_terminate(current_thread());
+}
+
+} // namespace
+
+extern "C" void opd2101_audio_start(void)
+{
+    unsigned enabled = 1;
+    if (PE_parse_boot_argn("opd2101-audio", &enabled, sizeof(enabled)) && enabled == 0) return;
+    if (__atomic_exchange_n(&gStarted, 1u, __ATOMIC_RELAXED)) return;
+    thread_t thread;
+    if (kernel_thread_start(audioThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
+    else IOLog("OPD2101 audio: could not start thread\n");
+}
+
+// --- USB console hooks (audio / audio.amp) -----------------------------------
+extern "C" int j716f_audio_amp_probe_now(void)
+{
+    audioProbeAmps(true);
+    return 0;
+}
+
+extern "C" void j716f_adsp_snapshot(char *out, size_t cap)
+{
+    if (!out || !cap) return;
+    snprintf(out, cap,
+             "[usb] AUDIO: stage=%u amps=%u%u%u%u rev=%04x,%04x,%04x,%04x first=%04x,%04x,%04x,%04x err=%u votes=%08x clkcfg=%08x\r\n",
+             load(gStage), load(gAmpFound[0]), load(gAmpFound[1]), load(gAmpFound[2]), load(gAmpFound[3]),
+             load(gAmpRev[0]), load(gAmpRev[1]), load(gAmpRev[2]), load(gAmpRev[3]),
+             load(gAmpFirst[0]), load(gAmpFirst[1]), load(gAmpFirst[2]), load(gAmpFirst[3]),
+             load(gErrors), load(gClockVotes), load(gClockCfg));
+}

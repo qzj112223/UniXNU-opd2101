@@ -389,7 +389,7 @@ def main() -> None:
     if src_probe.is_dir():
         probe_dir.mkdir(parents=True, exist_ok=True)
         for name in ('Opd2101LegacyDisplayProbe.cpp', 'Opd2101KeyStoreProbe.cpp', 'J716fDpuScanout.cpp', 'J716fDpuSmmu.h',
-                     'Opd2101Backlight.cpp', 'GeniI2c.c', 'GeniI2c.h'):
+                     'Opd2101Backlight.cpp', 'GeniI2c.c', 'GeniI2c.h', 'Opd2101Audio.cpp'):
             shutil.copyfile(src_probe / name, probe_dir / name)
     power_dir = ROOT / 'package/power'
     usb_dir = ROOT / 'package/usb'
@@ -428,7 +428,8 @@ def main() -> None:
     geni_spi_src = input_dir / 'GeniSpi.c'
     backlight_src = probe_dir / 'Opd2101Backlight.cpp'
     geni_i2c_src = probe_dir / 'GeniI2c.c'
-    for p in (legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src):
+    audio_src = probe_dir / 'Opd2101Audio.cpp'
+    for p in (legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src):
         require(p.is_file(), f'missing source: {p}')
 
     c_flags = [
@@ -598,6 +599,8 @@ def main() -> None:
     geni_i2c_obj = OUT / 'GeniI2c.o'
     compile_cxx(backlight_src, backlight_obj, ['-I', str(probe_dir)])
     compile_c(geni_i2c_src, geni_i2c_obj, ['-I', str(probe_dir)])
+    audio_obj = OUT / 'Opd2101Audio.o'
+    compile_cxx(audio_src, audio_obj, ['-I', str(probe_dir)])
 
     # ---------- GPU (Adreno 650) — ported from j716f package/gpu ----------
     def _find_upstream_dir(rel: str) -> Path:
@@ -708,7 +711,7 @@ def main() -> None:
 
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj, backlight_obj, geni_i2c_obj]
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj, backlight_obj, geni_i2c_obj, audio_obj]
     if fw_obj is not None:
         members.append(fw_obj)
     members.append(battery_late)
@@ -716,7 +719,7 @@ def main() -> None:
     members.append(accel_late)
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},
