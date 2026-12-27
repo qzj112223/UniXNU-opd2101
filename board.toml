@@ -152,8 +152,9 @@ kernel_args = [
   "offline-hid-home=1",
   "buttons=1",
   "j716f-battery=1",
-  "j716f-gpu=10",
+  "j716f-gpu=11",
   "j716f-gpu-zap=4",
+  "outside-unused-pil=1",
   "touch-hid=1",
   "opd2101-touch=1",
   "data-persist=2",
@@ -178,6 +179,7 @@ psci_method = "smc"
 # Stage 1 verified: keep kernel in High RAM 0 (0xD0000000..0xFFC00000, < 4 GiB),
 # matching j716f. Confirmed to reach PE_create_console() on hardware.
 owned_memory_size = 0x100000000
+owned_memory_outside_ranges = 8
 
 [adt.product.string]
 artwork-display-gamut = "sRGB"

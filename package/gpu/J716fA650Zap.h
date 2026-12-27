@@ -16,7 +16,7 @@ extern "C" {
 #endif
 
 /* TB-J716F stock DTB: /reserved-memory/pil_gpu_region@8681a000 (size 0x2000) */
-#define J716F_ZAP_PIL_PHYS      UINT64_C(0x8681A000)
+#define J716F_ZAP_PIL_PHYS      UINT64_C(0x8E21A000)
 #define J716F_ZAP_PIL_BYTES     UINT64_C(0x00002000)
 #define J716F_ZAP_GPU_PAS_ID    13u
 #define J716F_ZAP_MAX_PHDRS     16u

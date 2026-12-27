@@ -994,6 +994,10 @@ int zapPrepareMeta(void *, const uint8_t *meta, size_t /*meta_bytes*/, size_t al
     return 0;
 }
 
+extern "C" bool ml_memory_probe(uint64_t);
+extern "C" uint64_t kvtophys(uint64_t);
+extern "C" uint32_t pmap_find_phys(void *, uint64_t);
+
 int zapLoadPil(void *, uint64_t pil_phys, uint64_t pil_bytes,
                const uint8_t *fw, size_t fw_size, const J716fZapPlan *plan) {
     IODeviceMemory *dev = IODeviceMemory::withRange(pil_phys, pil_bytes);
@@ -1001,31 +1005,30 @@ int zapLoadPil(void *, uint64_t pil_phys, uint64_t pil_bytes,
     IOMemoryMap *map = dev->map(kIOMapAnywhere | kIOMapInhibitCache);
     dev->release();
     if (!map) return -1;
-    IOLog("[OPDZAP] zload map ok pa=%llx bytes=%llu segs=%u\n", (unsigned long long)pil_phys, (unsigned long long)pil_bytes, plan->seg_count);
-
     volatile uint8_t *region = reinterpret_cast<volatile uint8_t *>(map->getVirtualAddress());
     const uint64_t base = plan->relocatable ? plan->min_paddr : pil_phys;
+    const uint64_t mapLen = map->getLength();
+    IOLog("[OPDZAP] V pa=%llx bytes=%llu region=%p maplen=%llu base=%llx segs=%u\n",
+          (unsigned long long)pil_phys, (unsigned long long)pil_bytes, (void *)region,
+          (unsigned long long)mapLen, (unsigned long long)base, plan->seg_count);
     int rc = 0;
     for (uint32_t i = 0; i < plan->seg_count; ++i) {
         const J716fZapSeg &s = plan->segs[i];
-        IOLog("[OPDZAP] seg%u paddr=%x filesz=%u memsz=%u off=%x\n", i, s.p_paddr, s.p_filesz, s.p_memsz, s.p_offset);
+        const uint64_t at = (s.p_paddr >= base) ? (uint64_t)s.p_paddr - base : ~0ULL;
+        IOLog("[OPDZAP] seg%u paddr=%x at=%llx fsz=%u msz=%u off=%x end=%llu over=%d\n", i, s.p_paddr,
+              (unsigned long long)at, s.p_filesz, s.p_memsz, s.p_offset,
+              (unsigned long long)(at + s.p_memsz), (int)(at + s.p_memsz > mapLen));
         if (s.p_paddr < base) { rc = -1; break; }
-        const uint64_t at = static_cast<uint64_t>(s.p_paddr) - base;
         if (at + s.p_memsz > pil_bytes || s.p_filesz > s.p_memsz ||
-            static_cast<uint64_t>(s.p_offset) + s.p_filesz > fw_size) {
-            IOLog("[OPDZAP] seg%u bounds reject at=%llx memsz=%u\n", i, (unsigned long long)at, s.p_memsz);
-            rc = -1;
-            break;
-        }
-        IOLog("[OPDZAP] seg%u copy at=%llx\n", i, (unsigned long long)at);
+            static_cast<uint64_t>(s.p_offset) + s.p_filesz > fw_size) { rc = -1; break; }
+        IOLog("[OPDZAP] seg%u write start\n", i);
         for (uint64_t b = 0; b < s.p_filesz; ++b) region[at + b] = fw[s.p_offset + b];
         for (uint64_t b = s.p_filesz; b < s.p_memsz; ++b) region[at + b] = 0;
-        IOLog("[OPDZAP] seg%u copied\n", i);
+        IOLog("[OPDZAP] seg%u written\n", i);
     }
     __asm__ volatile("dsb sy" ::: "memory");
-    /* Unmap CPU view strictly BEFORE TZ PAS_AUTH_AND_RESET takes region ownership. */
     map->release();
-    IOLog("[OPDZAP] zload done rc=%d\n", rc);
+    IOLog("[OPDZAP] done rc=%d\n", rc);
     return rc;
 }
 

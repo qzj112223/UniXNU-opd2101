@@ -19,7 +19,7 @@
 #define GPB_HIGHEST_BANK_BIT 16u
 #define GPB_UBWC_MODE        4u
 #define GPB_GPU_IRQ_SPI      300u
-#define GPB_PIL_GPU_BASE     0x8681A000ULL
+#define GPB_PIL_GPU_BASE     0x8E21A000ULL
 #define GPB_PIL_GPU_SIZE     0x00002000ULL
 
 #define GPB_GCC_GPU_PAGE     0x00171000ULL // GCC + 0x71000: GPU branches
