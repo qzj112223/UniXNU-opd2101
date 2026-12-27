@@ -1584,6 +1584,8 @@ int setupAdspSmmuS1Locked(uint64_t phys, uint32_t bytes) {
     const unsigned smrCount = id0 & 0xFFu;
     const unsigned banks = id1 & 0xFFu;
     const unsigned pages = 1u << (((id1 >> 28) & 7u) + 1u);
+    IOLog("[J716F audio] adsp s1: id0=%08x id1=%08x id2=%08x smr=%u banks=%u pages=%u oas=%u\n",
+          id0, id1, id2, smrCount, banks, pages, outputBits);
     if (!smrCount || smrCount > 128u || banks < 2u || banks > 128u || pages > 128u) return -32;
 
     uint8_t bankUsed[128] = {};
@@ -1600,6 +1602,11 @@ int setupAdspSmmuS1Locked(uint64_t phys, uint32_t bytes) {
             const unsigned b = s2 & 0xFFu;
             if (b < banks) bankUsed[b] = 1u;
         }
+    }
+    {
+        unsigned usedBanks = 0u;
+        for (unsigned b = 0u; b < banks; ++b) usedBanks += bankUsed[b];
+        IOLog("[J716F audio] adsp s1: freeSlot=%d usedBanks=%u/%u\n", freeSlot, usedBanks, banks);
     }
     if (freeSlot < 0) { IOLog("[J716F audio] adsp s1: no free SMR slot\n"); return -34; }
 
