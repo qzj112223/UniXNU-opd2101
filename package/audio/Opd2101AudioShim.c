@@ -3,10 +3,12 @@
 // from its storage and SLPI drivers, which OPD2101 does not have yet.
 #include <stdint.h>
 
+extern int native_ufs_read_lun_lba(uint8_t lun, uint64_t lba, uint32_t blocks, void *dst);
+
 int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst)
 {
-    (void)lba4k; (void)count4k; (void)dst;
-    return -38; /* ENOSYS: no UFS LUN4 reader wired on OPD2101 yet */
+    /* OPD2101 LUN4 (sde in Android) is the modem/firmware LUN. */
+    return native_ufs_read_lun_lba(4, lba4k, count4k, dst) == 0 ? 0 : -5;
 }
 
 void j716f_slpi_on_ipcc(uint32_t ipcc_id)

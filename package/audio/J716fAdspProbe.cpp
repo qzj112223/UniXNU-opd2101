@@ -330,6 +330,10 @@ int mountModemAndFindAdsp() {
         rc = j716f_gpt_find_partition(ufsLun4ReadAdapter, nullptr, "modem_b", &rng);
     }
     if (rc != J716F_FAT_OK) {
+        /* OPD2101 LUN4 GPT has a single "modem" partition (first_lba 3206, 49920 blocks). */
+        rc = j716f_gpt_find_partition(ufsLun4ReadAdapter, nullptr, "modem", &rng);
+    }
+    if (rc != J716F_FAT_OK) {
         rng.first_lba = J716F_MODEM_A_FALLBACK_LBA;
         rng.last_lba = J716F_MODEM_A_FALLBACK_LAST;
     }

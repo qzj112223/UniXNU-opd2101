@@ -201,6 +201,27 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     ufs_cpp = WORK / 'NativeUfsCore.cpp'
     ufs_cpp.write_text(ufs_src, encoding='utf-8')
 
+    # 3b. OPD2101: export a LUN-level 4K block reader for the audio stack's ADSP firmware
+    #     loader (j716f_ufs_read_lun4 -> native_ufs_read_lun_lba).  hostRead4k already takes
+    #     a lun argument; this only wraps the 32-block (kDataMax/4096) chunking.
+    ufs_src += '''
+    // OPD2101: exported LUN-level 4K block reader (ADSP firmware loader).
+    extern "C" int native_ufs_read_lun_lba (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
+    {
+      if (!dst || !blocks || blocks > 4096u) return -22;
+      uint8_t *out = (uint8_t *) dst;
+      for (uint32_t done = 0; done < blocks; ) {
+        uint32_t chunk = blocks - done;
+        if (chunk > 32u) chunk = 32u;
+        IOReturn st = hostRead4k (lun, lba + done, chunk, out + (size_t) done * 4096u);
+        if (st != kIOReturnSuccess) return -5;
+        done += chunk;
+      }
+      return 0;
+    }
+    '''
+    ufs_cpp.write_text(ufs_src, encoding='utf-8')
+
     # 4. NativeUfsEntry.cpp: match KernelConfigTables "NativeUfs", load IOStorageFamily, late-register classes, start core.
     entry_cpp = WORK / 'NativeUfsEntry.cpp'
     entry_cpp.write_text(
