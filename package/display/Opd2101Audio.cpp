@@ -277,6 +277,22 @@ void audioProbeAmps(bool doReset)
                             ampRead16(addr, 0x02, st2);
         const bool unlockOk = ampWrite16(addr, 0x0F, 0x5A6B) && ampRead16(addr, 0xFB, rFB) &&
                               ampWrite16(addr, 0xA0, static_cast<uint16_t>(rFB ^ 0x005A));
+        // tfa9874_specific() register table, vendor tfa98xx v6.5.2 (case 0x0c74, V1.14),
+        // written while the device is unlocked (vendor does not re-lock after it).
+        static const struct { uint8_t r; uint16_t v; } kTfa9874Init[] = {
+            {0x02, 0x22c8}, {0x52, 0x57dc}, {0x53, 0x003e}, {0x56, 0x0400}, {0x61, 0x0110},
+            {0x6f, 0x00a5}, {0x70, 0x07f8}, {0x73, 0x0047}, {0x74, 0x5098}, {0x75, 0x8d28},
+            {0x80, 0x0000}, {0x83, 0x0799}, {0x84, 0x0081},
+        };
+        bool tableOk = unlockOk;
+        if (unlockOk) {
+            for (unsigned k = 0; k < sizeof(kTfa9874Init) / sizeof(kTfa9874Init[0]); ++k) {
+                if (!ampWrite16(addr, kTfa9874Init[k].r, kTfa9874Init[k].v)) tableOk = false;
+            }
+        }
+        uint16_t t02 = 0xffff, t52 = 0xffff, t83 = 0xffff;
+        const bool tableReadOk = tableOk && ampRead16(addr, 0x02, t02) && ampRead16(addr, 0x52, t52) &&
+                                 ampRead16(addr, 0x83, t83);
         const bool lockOk = ampWrite16(addr, 0x0F, 0x0000);
         store(gAmpSt0[i], st0);
         store(gAmpSt1[i], st1);
@@ -289,9 +305,11 @@ void audioProbeAmps(bool doReset)
         if (lockOk) flags |= 8u;
         if (readOk && st0 == 0x0001) flags |= 16u;   // 0x00 reads the POR value after reset
         if (readOk && st2 == 0x25c8) flags |= 32u;   // 0x02 is the POR 0x25c8 (AUDFS=8)
+        if (tableOk) flags |= 64u;                   // 0x0c74 register table written
+        if (tableReadOk && t02 == 0x22c8 && t52 == 0x57dc && t83 == 0x0799) flags |= 128u; // readback matches
         store(gAmpInit[i], flags);
-        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x\n", addr, flags,
-              st0, st1, st2, rFB);
+        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x\n",
+              addr, flags, st0, st1, st2, rFB, t02, t52, t83);
     }
     store(gStage, 3);
 }
