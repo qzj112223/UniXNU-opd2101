@@ -160,6 +160,42 @@ bool ampRead16(uint8_t addr, uint8_t reg, uint16_t &value)
     return true;
 }
 
+bool ampRawWrite(uint8_t addr, const uint8_t *bytes, unsigned n)
+{
+    if (!ampSelect(addr)) return false;
+    if (geni_i2c_start_write_bytes(&gA.i2c, bytes, n) != 0) { increment(gErrors); return false; }
+    if (!waitDone(gA.i2c, 20000)) { increment(gErrors); return false; }
+    return true;
+}
+
+// TFA9874 (N1C) DSP memory access, mirroring vendor tfa98xx_dsp_write_mem_word():
+//   CF_CONTROLS (0x90) bits 1..2 DMEM = memtype (1 = XMEM, 3 = IOMEM)
+//   MADD (0x91, 16-bit) = memory address
+//   CF_MEM (0x92) + 3 bytes (big-endian 24-bit value)
+bool ampWriteDspMem(uint8_t addr, uint16_t memAddr, uint32_t value, uint8_t dmem)
+{
+    uint16_t ctrl = 0;
+    if (!ampRead16(addr, 0x90, ctrl)) return false;
+    ctrl = static_cast<uint16_t>((ctrl & ~0x0006u) | ((dmem & 3u) << 1));
+    if (!ampWrite16(addr, 0x90, ctrl)) return false;
+    if (!ampWrite16(addr, 0x91, memAddr)) return false;
+    const uint8_t bytes[4] = {0x92u, static_cast<uint8_t>(value >> 16),
+                              static_cast<uint8_t>(value >> 8), static_cast<uint8_t>(value)};
+    return ampRawWrite(addr, bytes, 4);
+}
+
+// vendor tfaRunColdboot(tfa, 1): keep writing CF_CONTROL = 0x8100 (IOMEM) = 1 until ACS is set.
+bool ampColdboot(uint8_t addr)
+{
+    for (int tries = 0; tries < 10; ++tries) {
+        uint16_t reg10 = 0;
+        if (!ampRead16(addr, 0x10, reg10)) return false;
+        if ((reg10 >> 9) & 1u) return true;          // ACS (0x1090) == 1
+        if (!ampWriteDspMem(addr, 0x8100, 1, 3)) return false;
+    }
+    return false;
+}
+
 void resetPulse(unsigned idx)
 {
     Mmio &m = gA.reset[idx];
@@ -323,6 +359,11 @@ void audioProbeAmps(bool doReset)
         const bool powerOk = unlockOk && ampWrite16(addr, 0x00, 0x0018);
         uint16_t pw0 = 0xffff, pw1 = 0xffff;
         if (powerOk) { ampRead16(addr, 0x00, pw0); ampRead16(addr, 0x01, pw1); }
+        // vendor tfa_dsp_patch(): dsp_system_stable (CLKS = 0x1170) then tfaRunColdboot(1) (ACS = 0x1090).
+        uint16_t clksReg = 0, acsReg = 0;
+        const bool clksOk = powerOk && ampRead16(addr, 0x11, clksReg) && ((clksReg >> 7) & 1u);
+        const bool coldOk = powerOk && ampColdboot(addr);
+        if (coldOk) ampRead16(addr, 0x10, acsReg);
         const bool lockOk = ampWrite16(addr, 0x0F, 0x0000);
         store(gAmpSt0[i], st0);
         store(gAmpSt1[i], st1);
@@ -339,9 +380,11 @@ void audioProbeAmps(bool doReset)
         if (tableReadOk && t02 == 0x22c8 && t52 == 0x57dc && t83 == 0x0799) flags |= 128u; // readback matches
         if (bf && bfOk == bfCount) flags |= 256u;      // container dscBitfield list applied
         if (powerOk && pw0 != 0x0001) flags |= 512u;   // 0x00 readback no longer PWDN=1
+        if (clksOk) flags |= 1024u;                    // CLKS (0x11 bit7) == 1 (DSP clock stable)
+        if (coldOk && ((acsReg >> 9) & 1u)) flags |= 2048u; // ACS set by coldboot 0x8100
         store(gAmpInit[i], flags);
-        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x bf=%u/%u pw=%04x,%04x\n",
-              addr, flags, st0, st1, st2, rFB, t02, t52, t83, bfOk, bfCount, pw0, pw1);
+        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x bf=%u/%u pw=%04x,%04x clks=%04x acs=%04x\n",
+              addr, flags, st0, st1, st2, rFB, t02, t52, t83, bfOk, bfCount, pw0, pw1, clksReg, acsReg);
     }
     store(gStage, 3);
 }
