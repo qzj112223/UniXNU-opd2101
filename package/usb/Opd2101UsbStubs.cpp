@@ -19,6 +19,10 @@ __attribute__((weak)) void j716f_battery_usb_diag_snapshot(char *, size_t) {}
 __attribute__((weak)) void j716f_dpu_snapshot(char *, size_t) {}
 __attribute__((weak)) void j716f_dwc3_smmu_probe_ro(char *, size_t) {}
 __attribute__((weak)) void j716f_dwc3_snapshot(char *, size_t) {}
+__attribute__((weak)) void j716f_dwc3_sample_host(void) {}
+__attribute__((weak)) void j716f_dwc3_vbus(int online) { (void)online; }
+__attribute__((weak)) void j716f_dwc3_role(int role) { (void)role; }
+__attribute__((weak)) volatile uint32_t native_usb_stats[48] = {};
 __attribute__((weak)) void j716f_gpu_snapshot(char *, size_t) {}
 __attribute__((weak)) volatile uint32_t j716f_legacy_client_calls = 0;
 __attribute__((weak)) volatile uint32_t j716f_legacy_copy_count = 0;
