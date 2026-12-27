@@ -2692,11 +2692,20 @@ int startCoreAudioServiceLocked() {
     g.svcGain = gainArg;
 
     int rc = bootAdspLocked();
+    IOLog("[J716F audio] svc step: bootAdsp rc=%d\n", rc);
     if (rc != 0) { g.svcLastErr = rc; return rc; }
     if (!configPriMi2sPins()) { g.svcLastErr = -12; return -12; }
+    IOLog("[J716F audio] svc step: mi2s pins ok\n");
     rc = probeAmpsLocked(true, g.svcGain);
+    IOLog("[J716F audio] svc step: probeAmps rc=%d\n", rc);
     if (rc != 0) { g.svcLastErr = rc; return rc; }
-    if (!setupSvcSharedAndDmaLocked()) { g.svcLastErr = -12; return -12; }
+    if (!setupSvcSharedAndDmaLocked()) {
+        IOLog("[J716F audio] svc step: setupSvcSharedAndDma FAILED smmu=%d/%d dma=%d ctl=%d out=%d in=%d\n",
+              g.adspSmmuSlot, g.adspSmmuBank, g.svcDmaPa ? 1 : 0,
+              g.svcControlMem ? 1 : 0, g.svcOutRingMem ? 1 : 0, g.svcInRingMem ? 1 : 0);
+        g.svcLastErr = -12; return -12;
+    }
+    IOLog("[J716F audio] svc step: shared+dma ok dma=%llx\n", (unsigned long long)g.svcDmaPa);
 
     if (!g.svcPublished) {
         void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
