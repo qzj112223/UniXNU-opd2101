@@ -225,9 +225,9 @@ evidence = [
 
 [[area]]
 id = "display"
-status = "planned"
-components = []
-paths = ["dts/**", "docs/hardware-baseline.md"]
+status = "implemented"
+components = ["GopFramebuffer", "AppleKeyStoreState"]
+paths = ["dts/**", "docs/hardware-baseline.md", "package/display/**", "scripts/build-opd2101-display-keystore.py"]
 inputs = [
   "BOE NT36523W LCD video panel, dual DSI dualctl-split 800x2560 per half = 1600x2560 logical, 24 bpp, no DSC, 60/120 Hz.",
   "Panel uses 3-lane C-PHY (qcom,panel-cphy-mode, lane-0/1/2, cphy_byte_clk0/cphy_pixel_clk0), not D-PHY.",
