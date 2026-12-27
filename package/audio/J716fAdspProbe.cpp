@@ -1525,6 +1525,7 @@ int setupAdspSmmuLocked(uint64_t phys, uint32_t bytes) {
  * kits/ArmSmmu4K mapping kAdspS1Iova -> phys, program the bank, then attach SID 0x1801 to it. */
 static const uint64_t kAdspS1Iova = 0x30000000ULL;   /* below 4 GiB, only used in our own bank */
 static uint64_t gAdspS1Iova = 0;
+static uint64_t gAdspS1Pa = 0;                       /* PA currently mapped at kAdspS1Iova */
 
 struct AdspS1Io {
     volatile uint8_t *base;
@@ -1565,7 +1566,14 @@ static int adspS1Barrier(void *) {
 }
 
 int setupAdspSmmuS1Locked(uint64_t phys, uint32_t bytes) {
-    if (gAdspS1Iova) return 0;
+    if (gAdspS1Iova) {
+        /* one table per boot: the IOVA is bound to the first buffer (tone or svc). A
+         * different buffer would silently alias the old mapping -> refuse instead. */
+        if (gAdspS1Pa == phys) return 0;
+        IOLog("[J716F audio] adsp s1: already mapped pa=%llx, refuse pa=%llx\n",
+              (unsigned long long)gAdspS1Pa, (unsigned long long)phys);
+        return -44;
+    }
     if (!mapWindow(g.smmuW, J716F_AUDIO_APPS_SMMU_PHYS, J716F_AUDIO_APPS_SMMU_SIZE)) return -12;
     gAdspS1Io.base = g.smmuW.va;
     gAdspS1Io.bytes = J716F_AUDIO_APPS_SMMU_SIZE;
@@ -1706,6 +1714,7 @@ int setupAdspSmmuS1Locked(uint64_t phys, uint32_t bytes) {
     g.adspSmmuBank = bank;
     g.adspSmmuReady = true;
     gAdspS1Iova = kAdspS1Iova;
+    gAdspS1Pa = phys;
     IOLog("[J716F audio] adsp s1: iova=%llx pa=%llx bytes=%u bank=%d slot=%d asid=%u ok\n",
           (unsigned long long)kAdspS1Iova, (unsigned long long)phys, bytes, bank, freeSlot, ctxCfg.asid);
     return 0;
