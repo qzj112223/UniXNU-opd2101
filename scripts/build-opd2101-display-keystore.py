@@ -388,7 +388,7 @@ def main() -> None:
     src_probe = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/display')
     if src_probe.is_dir():
         probe_dir.mkdir(parents=True, exist_ok=True)
-        for name in ('Opd2101LegacyDisplayProbe.cpp', 'Opd2101KeyStoreProbe.cpp'):
+        for name in ('Opd2101LegacyDisplayProbe.cpp', 'Opd2101KeyStoreProbe.cpp', 'J716fDpuScanout.cpp', 'J716fDpuSmmu.h'):
             shutil.copyfile(src_probe / name, probe_dir / name)
     power_dir = ROOT / 'package/power'
     usb_dir = ROOT / 'package/usb'
@@ -412,6 +412,7 @@ def main() -> None:
             if p.is_file():
                 shutil.copyfile(p, input_dir / p.name)
     board_display_src = probe_dir / 'Opd2101LegacyDisplayProbe.cpp'
+    dpu_scanout_src = probe_dir / 'J716fDpuScanout.cpp'
     board_keystore_src = probe_dir / 'Opd2101KeyStoreProbe.cpp'
     cpufreq_src = power_dir / 'J716fCpuFreq.cpp'
     battery_src = power_dir / 'J716fBattery.cpp'
@@ -424,7 +425,7 @@ def main() -> None:
     buttons_src = input_dir / 'J716fButtons.c'
     touch_src = input_dir / 'Opd2101Touch.cpp'
     geni_spi_src = input_dir / 'GeniSpi.c'
-    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src):
+    for p in (legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src):
         require(p.is_file(), f'missing source: {p}')
 
     c_flags = [
@@ -455,6 +456,12 @@ def main() -> None:
         dpu_range_anchor,
         'IODeviceMemory *memory=IODeviceMemory::withRange(0xae01000,0x84000);',
         1,
+    ).replace(
+        'native_ufs_dpu_map',
+        'opd2101_dpu_map',
+    ).replace(
+        'native_ufs_dpu_state',
+        'opd2101_dpu_state',
     )
     legacy_staged.write_text(legacy_text, encoding='utf-8')
 
@@ -545,6 +552,7 @@ def main() -> None:
 
     # 4. Compile OPD2101 probes + SM8250 EPSS CPUfreq + USB CDC-ACM diagnostic terminal
     display_probe_obj = OUT / 'Opd2101LegacyDisplayProbe.o'
+    dpu_scanout_obj = OUT / 'J716fDpuScanout.o'
     keystore_probe_obj = OUT / 'Opd2101KeyStoreProbe.o'
     cpufreq_obj = OUT / 'J716fCpuFreq.o'
     rpmh_obj = OUT / 'J716fQcomRpmh.o'
@@ -556,6 +564,7 @@ def main() -> None:
     touch_obj = OUT / 'Opd2101Touch.o'
     geni_spi_obj = OUT / 'GeniSpi.o'
     compile_cxx(board_display_src, display_probe_obj, ['-I', str(OUT)])
+    compile_cxx(dpu_scanout_src, dpu_scanout_obj, ['-I', str(probe_dir)])
     compile_cxx(board_keystore_src, keystore_probe_obj, ['-I', str(OUT)])
     compile_cxx(cpufreq_src, cpufreq_obj, [])
     battery_obj = OUT / 'J716fBattery.o'
@@ -692,7 +701,7 @@ def main() -> None:
 
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj]
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj]
     if fw_obj is not None:
         members.append(fw_obj)
     members.append(battery_late)
@@ -700,7 +709,7 @@ def main() -> None:
     members.append(accel_late)
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},

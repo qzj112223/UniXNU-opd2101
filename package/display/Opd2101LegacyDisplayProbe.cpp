@@ -40,6 +40,7 @@ extern "C" void j716f_buttons_probe(void);
 extern "C" void opd2101_touch_start(void);
 extern "C" void j716f_battery_probe(void);
 extern "C" void j716f_gpu_probe(void);
+extern "C" void j716f_dpu_probe(void);
 extern "C" volatile uint32_t j716f_legacy_stage;
 extern "C" volatile uint32_t j716f_legacy_frame_count;
 extern "C" volatile uint32_t j716f_legacy_swap_accepted;
@@ -357,6 +358,7 @@ void native_legacy_display_late_probe(void) {
   opd2101_touch_start();
   j716f_battery_probe();
   j716f_gpu_probe();
+  j716f_dpu_probe();
 
   IOService *display = g_pending_display;
   if (!display) return;
@@ -455,11 +457,32 @@ void native_legacy_display_late_probe(void) {
             opd2101_legacy_stage = 10;
             j716f_legacy_stage = 10;
             finishUnitScalePolicy(true);
+            unsigned fb_gpu = 0;
+            if (PE_parse_boot_argn("fb-gpu", &fb_gpu, sizeof(fb_gpu)) && fb_gpu == 1) {
+              IOService *handoff = native_gop_presenter_create();
+              bool handoff_attached = false;
+              if (handoff && handoff->init()) {
+                native_gop_presenter_set_source(handoff, nub);
+                handoff_attached = handoff->attach(parent);
+                if (handoff_attached && handoff->start(parent)) {
+                  __atomic_store_n(&g_gpu_handoff_presenter, handoff, __ATOMIC_RELEASE);
+                  j716f_legacy_gpu_handoff_ready = 1U;
+                  IOLog("[OPD2101 fb] NativeGOPPresenter GPU handoff active (fb-gpu=1)\n");
+                } else {
+                  if (handoff_attached) handoff->detach(parent);
+                  OSSafeReleaseNULL(handoff);
+                  IOLog("[OPD2101 fb] NativeGOPPresenter GPU handoff start failed (CPU fallback)\n");
+                }
+              } else {
+                OSSafeReleaseNULL(handoff);
+              }
+            }
             OSSafeReleaseNULL(dt_parent);
             OSSafeReleaseNULL(ranges);
             OSSafeReleaseNULL(memory);
-            IOLog("[OPD2101 fb] NativeLegacyDisplay published (stage=10 dt=%u scale=%d)\n",
-                  opd2101_legacy_dt_attached, opd2101_legacy_unit_scale_status);
+            IOLog("[OPD2101 fb] NativeLegacyDisplay published (stage=10 dt=%u scale=%d fb_gpu=%u)\n",
+                  opd2101_legacy_dt_attached, opd2101_legacy_unit_scale_status,
+                  j716f_legacy_gpu_handoff_ready);
             return;
           }
         }
