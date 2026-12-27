@@ -1266,7 +1266,11 @@ int initAudioI2cLocked() {
         g.i2cDmaTxPa = phys;
         g.i2cDmaRxPa = phys + 2048u;
 
-        if (!mapWindow(g.smmuW, J716F_AUDIO_APPS_SMMU_PHYS, J716F_AUDIO_APPS_SMMU_SIZE)) return -12;
+        if (!mapWindow(g.smmuW, J716F_AUDIO_APPS_SMMU_PHYS, J716F_AUDIO_APPS_SMMU_SIZE)) {
+        IOLog("[J716F audio] map apps_smmu phys=%llx size=%u FAILED\n",
+              (unsigned long long)J716F_AUDIO_APPS_SMMU_PHYS, J716F_AUDIO_APPS_SMMU_SIZE);
+        return -12;
+    }
         struct smmu_io sio = {const_cast<uint8_t *>(g.smmuW.va), smmuRdCb, smmuWrCb};
         struct smmu_plan plan = smmu_plan_bypass(&sio, J716F_AUDIO_QUP0_SMMU_SID, phys, 4096u);
         g.i2cSmmuSlot = static_cast<int>(plan.slot);
@@ -2639,21 +2643,38 @@ bool setupSvcSharedAndDmaLocked() {
     if (!g.svcControlMem || !g.svcOutRingMem || !g.svcInRingMem) return false;
 
     if (!g.svcDmaBuf) {
-        g.svcDmaBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-            kernel_task,
-            static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-            kSvcDmaBytes, 0xFFFFFFF000ULL);
-        if (!g.svcDmaBuf || g.svcDmaBuf->prepare() != kIOReturnSuccess) return false;
-        addr64_t segLen = 0;
-        g.svcDmaPa = g.svcDmaBuf->getPhysicalSegment(0, &segLen);
-        g.svcDmaVa = static_cast<uint8_t *>(g.svcDmaBuf->getBytesNoCopy());
-        if (!g.svcDmaPa || !g.svcDmaVa || segLen < kSvcDmaBytes || (g.svcDmaPa + kSvcDmaBytes) > 0x100000000ULL) {
+        /* OPD2101: the first allocation often lands above 4 GiB (the ADSP DG address is 32-bit,
+         * so the buffer must stay below 0x100000000). Retry until one comes in low. */
+        for (int attempt = 0; attempt < 16 && !g.svcDmaBuf; ++attempt) {
+            IOBufferMemoryDescriptor *buf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+                kernel_task,
+                static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+                kSvcDmaBytes, 0xFFFFFFF000ULL);
+            if (!buf) continue;
+            if (buf->prepare() != kIOReturnSuccess) { buf->release(); continue; }
+            addr64_t segLen = 0;
+            const uint64_t pa = buf->getPhysicalSegment(0, &segLen);
+            uint8_t *va = static_cast<uint8_t *>(buf->getBytesNoCopy());
+            if (!pa || !va || segLen < kSvcDmaBytes || (pa + kSvcDmaBytes) > 0x100000000ULL) {
+                IOLog("[J716F audio] dma attempt %d: pa=%llx seg=%llu (>4G) retry\n", attempt,
+                      (unsigned long long)pa, (unsigned long long)segLen);
+                buf->release();
+                continue;
+            }
+            g.svcDmaBuf = buf;
+            g.svcDmaPa = pa;
+            g.svcDmaVa = va;
+        }
+        if (!g.svcDmaBuf) {
+            IOLog("[J716F audio] dma alloc: no <4G buffer after 16 attempts\n");
             return false;
         }
         memset(g.svcDmaVa, 0, kSvcDmaBytes);
         cacheRange(g.svcDmaVa, kSvcDmaBytes, 1);
     }
-    if (setupAdspSmmuLocked(g.svcDmaPa, kSvcDmaBytes) != 0) return false;
+    const int smrc = setupAdspSmmuLocked(g.svcDmaPa, kSvcDmaBytes);
+    IOLog("[J716F audio] setupAdspSmmuLocked rc=%d slot=%d bank=%d\n", smrc, g.adspSmmuSlot, g.adspSmmuBank);
+    if (smrc != 0) return false;
     const uint64_t sidIdx = static_cast<uint64_t>(J716F_AUDIO_ADSP_SMMU_SID & J716F_AUDIO_ADSP_SMMU_SID_MASK);
     g.svcDspAddr = g.svcDmaPa | (sidIdx << 32);
     g.lastDspAddr = g.svcDspAddr;
