@@ -119,6 +119,7 @@ extern size_t j716f_vfs_ls(const char *path, char *out, size_t cap) __attribute_
 extern size_t j716f_vfs_cat(const char *path, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_threads_dump(int pid, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_umem_dump(int pid, uint64_t addr, unsigned len, char *out, size_t cap) __attribute__((weak_import));
+extern int j716f_kill(int pid, int sig) __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
@@ -997,6 +998,31 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             }
         } else {
             s.reply.writeStr("[usb] UMEM: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "kill ", 5) == 0) {
+        if (&j716f_kill) {
+            const char *arg = raw + 5;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            int pid = 0;
+            while (*arg >= '0' && *arg <= '9') {
+                pid = pid * 10 + (*arg - '0');
+                ++arg;
+            }
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            int sig = 0;
+            while (*arg >= '0' && *arg <= '9') {
+                sig = sig * 10 + (*arg - '0');
+                ++arg;
+            }
+            if (pid > 0 && sig > 0) {
+                int rc = j716f_kill(pid, sig);
+                snprintf(buf, sizeof(buf), "[usb] KILL pid=%d sig=%d rc=%d\r\n", pid, sig, rc);
+                s.reply.writeStr(buf);
+            } else {
+                s.reply.writeStr("[usb] KILL: usage: kill <pid> <sig>\r\n");
+            }
+        } else {
+            s.reply.writeStr("[usb] KILL: unavailable\r\n");
         }
     } else if (strncmp(raw, "ls ", 3) == 0) {
         if (&j716f_vfs_ls) {

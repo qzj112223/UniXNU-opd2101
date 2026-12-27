@@ -75,7 +75,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
  	}
-@@ -3595,4 +3604,205 @@
+@@ -3595,4 +3604,221 @@
  
  	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), (int *)NULL, FALSE, FALSE,
  	           0, reason);
@@ -281,6 +281,22 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	out[pos] = '\0';
 +	return pos;
 +}
++int j716f_kill(int pid, int sig);
++int
++j716f_kill(int pid, int sig)
++{
++	proc_t p;
++	if (pid <= 0 || sig <= 0 || sig > 32) {
++		return -1;
++	}
++	p = proc_find(pid);
++	if (!p) {
++		return -2;
++	}
++	psignal(p, sig);
++	proc_rele(p);
++	return 0;
++}
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -8163,6 +8163,14 @@
@@ -300,7 +316,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	native_owner_data_status = error;
 --- a/osfmk/kern/thread.c
 +++ b/osfmk/kern/thread.c
-@@ -4374,3 +4374,81 @@ dtrace_thread_didexec(thread_t thread)
+@@ -4374,3 +4374,87 @@ dtrace_thread_didexec(thread_t thread)
  	thread->t_dtrace_flags |= TH_DTRACE_EXECSUCCESS;
  }
  #endif /* CONFIG_DTRACE */
@@ -326,7 +342,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
 +	queue_iterate(&task->threads, th, thread_t, task_threads) {
 +		uint64_t pc = 0, lr = 0, sp = 0, fp = 0;
-+		uint64_t x0 = 0, x1 = 0, x2 = 0, x3 = 0;
++		uint64_t x0 = 0, x1 = 0, x2 = 0, x3 = 0, x4 = 0, x5 = 0, x6 = 0, x7 = 0;
 +		arm_saved_state_t *ss;
 +		if (pos + 160 >= cap) {
 +			break;
@@ -342,17 +358,23 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +				x1 = saved_state64(ss)->x[1];
 +				x2 = saved_state64(ss)->x[2];
 +				x3 = saved_state64(ss)->x[3];
++				x4 = saved_state64(ss)->x[4];
++				x5 = saved_state64(ss)->x[5];
++				x6 = saved_state64(ss)->x[6];
++				x7 = saved_state64(ss)->x[7];
 +			}
 +		}
 +		n = snprintf(out + pos, cap - pos,
-+		    "[usb] TH id=%llu st=0x%x spri=%d bpri=%d wev=%p bh=%u pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx\r\n",
++		    "[usb] TH id=%llu st=0x%x spri=%d bpri=%d wev=%p bh=%u pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x0=0x%llx x1=0x%llx x2=0x%llx x3=0x%llx x4=0x%llx x5=0x%llx x6=0x%llx x7=0x%llx\r\n",
 +		    (unsigned long long)thread_tid(th), (unsigned)th->state,
 +		    (int)th->sched_pri, (int)th->base_pri,
 +		    (void *)th->wait_event, (unsigned)th->block_hint,
 +		    (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)sp,
 +		    (unsigned long long)fp,
 +		    (unsigned long long)x0, (unsigned long long)x1,
-+		    (unsigned long long)x2, (unsigned long long)x3);
++		    (unsigned long long)x2, (unsigned long long)x3,
++		    (unsigned long long)x4, (unsigned long long)x5,
++		    (unsigned long long)x6, (unsigned long long)x7);
 +		if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
 +		count++;
 +		if (fp) {
