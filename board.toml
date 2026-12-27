@@ -24,7 +24,7 @@ page_size = 4096
 # (current catalog scope is NT36532/sheng). ShengUfs is reusable on SM8250
 # (alioth/j716f); userdata geometry is now measured, but the component is still
 # deferred to the storage stage.
-include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot"]
+include = ["ArmDTPlatform", "ArmCpu", "SoftwareAES", "ShengUfs", "RamBlock", "GopFramebuffer", "AppleKeyStoreState", "XnuPrelink", "DarwinBoot"]
 
 [kernel]
 defconfig = "opd2101_defconfig"
@@ -46,6 +46,7 @@ archives = [
 ]
 
 [kernel.embedded_components]
+RamBlock = "build-opd2101-ufs-probe.py"
 GopFramebuffer = "build-opd2101-display-keystore.py"
 AppleKeyStoreState = "build-opd2101-display-keystore.py"
 
@@ -129,6 +130,8 @@ kernel_args = [
   "offline-legacy-phase=4",
   "offline-key-events=1",
   "aks=1",
+  "data-persist=2",
+  "data-reset=1",
 ]
 trust_cache_sha256 = [
   "7416ca4f8377146626bb284e2133c76bee6cb4e3ee0af5d648b186235a7323a7",

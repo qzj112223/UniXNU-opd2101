@@ -195,6 +195,7 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     entry_cpp.write_text(
         '''// SPDX-License-Identifier: BSD-2-Clause-Patent
 #include <IOKit/IOBSD.h>
+#include <IOKit/IODeviceTreeSupport.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <libkern/OSKextLib.h>
@@ -204,13 +205,29 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
 #include <libkern/crypto/sha2.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
+#include <mach/vm_types.h>
 #include <sys/param.h>
 #include <sys/types.h>
 
 extern kmod_info_t g_kernel_kmod_info;
 extern "C" void opd2101_iobd_init(void) __asm__("__GLOBAL__sub_I_IOBlockStorageDevice.cpp");
 extern "C" void opd2101_ufs_core_init(void) __asm__("__GLOBAL__sub_I_NativeUfsCore.cpp");
+extern "C" void opd2101_ram_block_init(void) __asm__("__GLOBAL__sub_I_NativeRamBlock.cpp");
+extern "C" __attribute__((weak)) bool ml_static_mfree_prepare(vm_offset_t, vm_size_t) { return false; }
 extern "C" __attribute__((weak)) void boot_progress_poll(void) {}
+extern "C" int native_ufs_store_read(uint64_t, uint32_t, void *);
+extern "C" int native_ufs_store_write(uint64_t, uint32_t, const void *);
+struct Opd2101StoreRun { uint64_t rel; uint32_t blocks; void *dst; };
+extern "C" int native_ufs_store_readv(const Opd2101StoreRun *runs, uint32_t count) {
+    if (!runs || !count) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!native_ufs_store_read(runs[i].rel, runs[i].blocks, runs[i].dst)) return 0;
+    }
+    return 1;
+}
+extern "C" int native_ufs_store_write_cached(uint64_t rel, uint32_t blocks, const void *src) {
+    return native_ufs_store_write(rel, blocks, src);
+}
 extern "C" int native_verified_block_root_authorized(dev_t dev) {
     IOLog("NativeUfsEntry: authorizing read-only root dev=0x%x\\n", static_cast<unsigned>(dev));
     return 1;
@@ -325,6 +342,7 @@ bool NativeUfs::start(IOService *provider) {
     }
     opd2101_iobd_init();
     opd2101_ufs_core_init();
+    opd2101_ram_block_init();
     OSReturn post = OSMetaClass::postModLoad(mod_handle);
     IOLog("NativeUfsEntry: postModLoad=%d\\n", static_cast<int>(post));
     if (post != kOSReturnSuccess) {
@@ -338,7 +356,66 @@ bool NativeUfs::start(IOService *provider) {
     }
     bool ok = core->init(nullptr) && core->attach(provider) && core->start(provider);
     IOLog("NativeUfsEntry: NativeUfsCore start=%d\\n", ok ? 1 : 0);
-    return ok;
+    if (!ok) {
+        return false;
+    }
+
+    // Start NativeRamBlock only when DarwinBoot placed a non-zero PackedRAMDisk or RAMDisk range.
+    IORegistryEntry *mem_map = IORegistryEntry::fromPath("/chosen/memory-map", gIODTPlane);
+    bool has_data_seed = false;
+    if (mem_map) {
+        const char *const keys[] = {"PackedRAMDisk", "RAMDisk"};
+        for (const char *key : keys) {
+            OSData *range = OSDynamicCast(OSData, mem_map->getProperty(key));
+            if (range && range->getLength() >= 16) {
+                uint64_t words[2] = {};
+                memcpy(words, range->getBytesNoCopy(), sizeof(words));
+                if (words[0] != 0 && words[1] != 0) {
+                    has_data_seed = true;
+                    break;
+                }
+            }
+        }
+    }
+    OSSafeReleaseNULL(mem_map);
+    if (has_data_seed) {
+        IOService *ram_disk = OSDynamicCast(IOService, OSMetaClass::allocClassWithName("NativeRamBlock"));
+        if (ram_disk) {
+            if (ram_disk->init(nullptr) && ram_disk->attach(provider) && ram_disk->start(provider)) {
+                IOLog("NativeUfsEntry: NativeRamBlock Data disk started\\n");
+                for (unsigned step = 0; step < 50; ++step) {
+                    IOSleep(100);
+                    IORegistryIterator *it = IORegistryIterator::iterateOver(
+                        ram_disk, gIOServicePlane, kIORegistryIterateRecursively);
+                    bool data_ready = false;
+                    if (it) {
+                        IORegistryEntry *e = nullptr;
+                        while ((e = it->getNextObject()) != nullptr) {
+                            if (!e->metaCast("IOMedia")) continue;
+                            OSString *u = OSDynamicCast(OSString, e->getProperty("UUID"));
+                            OSString *b = OSDynamicCast(OSString, e->getProperty(kIOBSDNameKey));
+                            if (u && u->getLength() == 36 && b && b->getLength() > 0) {
+                                IOLog("NativeUfsEntry: NativeRamBlock Data volume ready: bsd=%s uuid=%s (%ums)\\n",
+                                      b->getCStringNoCopy(), u->getCStringNoCopy(), (step + 1) * 100);
+                                data_ready = true;
+                                break;
+                            }
+                        }
+                        it->release();
+                    }
+                    if (data_ready) break;
+                }
+            } else {
+                IOLog("NativeUfsEntry: NativeRamBlock Data disk start failed\\n");
+                ram_disk->release();
+            }
+        } else {
+            IOLog("NativeUfsEntry: allocClassWithName(NativeRamBlock) failed\\n");
+        }
+    } else {
+        IOLog("NativeUfsEntry: no PackedRAMDisk/RAMDisk seed in /chosen/memory-map\\n");
+    }
+    return true;
 }
 ''',
         encoding='utf-8',
@@ -370,16 +447,43 @@ bool NativeUfs::start(IOService *provider) {
     )
     make_late_macho(ufs_o, ufs_late, '__GLOBAL__sub_I_NativeUfsCore.cpp')
 
+    # Compile NativeRamBlock.cpp -> late object -> build/ram-block/libRamBlock.a
+    ram_dir = ROOT / 'drivers/RamBlock'
+    ram_src = ram_dir / 'NativeRamBlock.cpp'
+    if not ram_src.is_file():
+        raise SystemExit(f'Missing NativeRamBlock source: {ram_src}')
+    ram_o = WORK / 'NativeRamBlock.o'
+    ram_late = WORK / 'NativeRamBlock.late.o'
+    compile_one(ram_src, ram_o, ['-I', str(ram_dir), '-Wno-error'])
+    make_late_macho(ram_o, ram_late, '__GLOBAL__sub_I_NativeRamBlock.cpp')
+    ram_archive = ROOT / 'build/ram-block/libRamBlock.a'
+    ram_archive.parent.mkdir(parents=True, exist_ok=True)
+    if ram_archive.exists():
+        ram_archive.unlink()
+    subprocess.run([ar, 'rcs', str(ram_archive), str(ram_late)], check=True)
+    ram_syms = subprocess.check_output([nm, '-g', str(ram_archive)], text=True)
+    for required in ('__GLOBAL__sub_I_NativeRamBlock.cpp', '_native_ram_block_volume_seed'):
+        if required not in ram_syms:
+            raise SystemExit(f'Missing expected symbol in {ram_archive}: {required}')
+    print(f'build-opd2101-ufs-probe: built late {ram_archive} ({ram_archive.stat().st_size} bytes)')
+
     # Compile NativeUfsEntry.cpp -> regular object
     entry_o = WORK / 'NativeUfsEntry.o'
     compile_one(entry_cpp, entry_o, ['-Wno-error'])
 
     if ARCHIVE.exists():
         ARCHIVE.unlink()
-    subprocess.run([ar, 'rcs', str(ARCHIVE), str(entry_o), str(iobd_late), str(ufs_late)], check=True)
+    subprocess.run([ar, 'rcs', str(ARCHIVE), str(entry_o), str(iobd_late), str(ufs_late), str(ram_late)], check=True)
 
     syms = subprocess.check_output([nm, '-g', str(ARCHIVE)], text=True)
-    for required in ('__GLOBAL__sub_I_IOBlockStorageDevice.cpp', '__GLOBAL__sub_I_NativeUfsCore.cpp', '_opd2101_storage_parent'):
+    for required in (
+        '__GLOBAL__sub_I_IOBlockStorageDevice.cpp',
+        '__GLOBAL__sub_I_NativeUfsCore.cpp',
+        '__GLOBAL__sub_I_NativeRamBlock.cpp',
+        '_native_ram_block_volume_seed',
+        '_native_ram_block_gpu_addon',
+        '_opd2101_storage_parent',
+    ):
         if required not in syms:
             raise SystemExit(f'Missing expected symbol in {ARCHIVE}: {required}')
 
