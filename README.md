@@ -48,7 +48,13 @@ tools/                         # boot/DTBO/FDT 静态拆包与校验脚本
   - `owned_memory_size = 0x100000000`（4 GiB，`High RAM 1`）正常启动，`mbinit` 内存池自动扩容至 `96 MB`；
   - `NativeLegacyDisplay`（`1600x2560 @ 0x9c000000`、`len=16384000`）成功注册到 `IORegistry` 并发布（`stage=10 dt=1 scale=0`、`pm stage=1/2/3 status=0x0`）；
   - `AppleKeyStore published (aks=1 sls=0)`。
-- **进行中**：通过 GitHub Actions `macos-26` runner（[`.github/workflows/data-seed.yml`](.github/workflows/data-seed.yml)）生成纯净的 `21H461` `data-21H461.dbr`，接入 `NativeRamBlock` 解决 `/private/var` 只读，点亮 SpringBoard 桌面。
+- **SpringBoard 桌面（已点亮）**：`data-21H461.dbr` 由 GitHub Actions `macos-26` runner（[`.github/workflows/data-seed.yml`](.github/workflows/data-seed.yml)）生成，接 `NativeRamBlock` 解决 `/private/var` 只读；白苹果破局 = dts 给 CPU 节点补 `unixnu,cluster-type`（E/P 分簇，`bb39c87`）→ 锁屏 → 加 `offline-hid-auto-home` 合成手势 → 桌面（`97cc9c5`）。
+- **触摸 NT36523**（`8255e57`）：SE14 SPI、GPIO40-43 mux 4、GPIO39 IRQ，固件取自 stock dtbo `firmware-data-0`。真手指上报待验证。
+- **电池 PM8150B**（`eeca122`）：fg-gen4 + SMB5，实机 `4373mV 101mA`。
+- **GPU Adreno 650**（`72eaa8b`、`c654f9c`）：1–9 阶段全绿（SMMU、cmd-db、GMU cold start、GX、GPUCTX/CP/SQE/Ring0）；ZAP 卡在 pil 段拷贝（待 outside-memory carveout 补丁）。
+- **显示 `fb-gpu=1`**（`09249bc`）：NativeGOPPresenter handoff + 只读 DPU 观测；`dpu-scanout=2` 零拷贝直扫待做。
+- **双系统引导**：倒置 BootShim —— 默认进 UniXNU 中文菜单（`iPadOS 17` / `安卓 16` / `重启` / `关机`）；选「安卓 16」→ `AndroidBoot.efi` 写 PM8150 SDAM(0x45)=0xA5 → PSCI 复位 → shim 清位直跳内嵌 Android 16 Image；Android 重启回菜单。BootShim / 打包脚本 / 中文菜单补丁见 [`opd2101-dualboot`](https://github.com/qzj112223/opd2101-dualboot)；UEFI 侧（按键、`AndroidBoot.efi`、UEFI 阶段 USB 串口 `Opd2101UsbConsoleDxe`）见 [`uefi-opd2101`](https://github.com/qzj112223/uefi-opd2101)。
+- **待办**：`dpu-scanout=2`、GPU ZAP、背光 KTZ8866、WiFi/BT QCA6390、音频 TFA98xx、Data 卷扩容、真手指触摸验证、「滑动来关机」拖不动 bug。
 
 ## 本地校验
 

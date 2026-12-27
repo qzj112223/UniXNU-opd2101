@@ -104,7 +104,7 @@ volume = "OPD2101"
 size_mib = 80
 loader = "firmware"
 title = "OPD2101 iPadOS 17 bring-up"
-timeout = 3
+timeout = -1
 # Minimal diagnostics for the first prelinked bring-up; kt_fixed_zones=120
 # avoids the kalloc.c:1779 assertion, and the remaining flags suppress
 # DEVELOPMENT debug-timing false panics during early IOKit/bsd_init (cf. j716f).
