@@ -129,6 +129,7 @@ kernel_args = [
   "offline-legacy-phase=4",
   "vsync=60",
   "vsync-fixed=1",
+  "gop-hw-vblank=0",
   "offline-key-events=1",
   "aks=1",
   "aks-sls=3",

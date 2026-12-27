@@ -475,9 +475,9 @@ __attribute__((weak)) bool native_adreno_both_rings_fences(uint32_t *, uint32_t 
 __attribute__((weak)) void native_adreno_arm_display_watch(uint32_t, uint32_t, uint64_t) {}
 __attribute__((weak)) void native_adreno_disarm_display_watch(void) {}
 __attribute__((weak)) void native_adreno_register_display_wake(void (*)(void *), void *) {}
-__attribute__((weak)) bool native_adreno_ring_done_lockfree(uint32_t, uint32_t) { return true; }
-__attribute__((weak)) void native_adreno_scanout_released(uint64_t) {}
-__attribute__((weak)) uint32_t native_adreno_surface_fence(uint64_t) { return 0; }
+__attribute__((weak)) bool native_adreno_ring_done_lockfree(uint32_t *, uint32_t *) { return false; }
+__attribute__((weak)) void native_adreno_scanout_released(void) {}
+__attribute__((weak)) bool native_adreno_surface_fence(uint64_t, uint64_t, uint64_t, void *) { return false; }
 __attribute__((weak)) void native_aks_call_detail(uint32_t, int32_t, uint32_t, uint32_t, const void *, uint32_t) {}
 __attribute__((weak)) void native_aks_per_user_not_found(uint32_t) {}
 __attribute__((weak)) uint32_t native_aks_soft_screen_lock(void) { return 0; }
@@ -493,15 +493,15 @@ __attribute__((weak)) uint64_t native_legacy_surface_plane_offset(void *, uint32
 __attribute__((weak)) uint64_t native_legacy_surface_plane_size(void *, uint32_t) { return 0; }
 __attribute__((weak)) uint64_t native_legacy_surface_plane_stride(void *, uint32_t) { return 0; }
 __attribute__((weak)) uint64_t native_legacy_surface_plane_width(void *, uint32_t) { return 0; }
-__attribute__((weak)) int qcom_dsi_backlight_set_level(uint32_t) { return 0; }
-__attribute__((weak)) int qcom_dsi_backlight_set_nits(uint32_t) { return 0; }
-__attribute__((weak)) int sheng_backlight_set_level(uint32_t) { return 0; }
+__attribute__((weak)) IOReturn qcom_dsi_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
+__attribute__((weak)) IOReturn qcom_dsi_backlight_set_nits(int32_t) { return kIOReturnUnsupported; }
+__attribute__((weak)) IOReturn sheng_backlight_set_level(int32_t) { return kIOReturnUnsupported; }
 __attribute__((weak)) void sheng_display_standby_notify(bool) {}
 __attribute__((weak)) void sheng_display_standby_wait_awake(void) {}
 __attribute__((weak)) void sheng_dpu_vblank_arm(bool) {}
 __attribute__((weak)) uint64_t sheng_dpu_vblank_last_abs(void) { return 0; }
-__attribute__((weak)) void sheng_dpu_vblank_register(void (*)(void *), void *) {}
-__attribute__((weak)) void sheng_gpu_note_display_wait(uint32_t) {}
+__attribute__((weak)) int sheng_dpu_vblank_register(void (*)(void *), void *) { return -1; }
+__attribute__((weak)) void sheng_gpu_note_display_wait(void) {}
 __attribute__((weak)) uint32_t native_ufs_dpu_map(unsigned, const uint64_t *, unsigned) {
   return 0;
 }
