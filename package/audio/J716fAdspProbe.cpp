@@ -1950,27 +1950,39 @@ int playTestToneLocked() {
     rc = probeAmpsLocked(true);
     if (rc != 0) { g.toneErr = rc; return rc; }
 
-    /* Allocate 64 KiB physically contiguous <4 GiB audio DMA buffer (4 x 16 KiB periods = ~85 ms/period) */
+    /* Allocate 64 KiB physically contiguous audio DMA buffer (4 x 16 KiB periods = ~85 ms/period).
+     * If the CoreAudio svc already owns the S1 mapping (same 64 KiB size), reuse its buffer:
+     * the stage-1 table maps exactly one PA per boot. */
     constexpr uint32_t kPeriodBytes = 16384u; /* 4096 stereo S16 frames = 85.33 ms @ 48 kHz */
     constexpr uint32_t kNumPeriods = 4u;
     constexpr uint32_t kTotalDmaBytes = kPeriodBytes * kNumPeriods;
 
-    IOBufferMemoryDescriptor *pcmBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
-        kernel_task,
-        static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
-        kTotalDmaBytes, 0xFFFFFFF000ULL);
-    if (!pcmBuf || pcmBuf->prepare() != kIOReturnSuccess) {
-        if (pcmBuf) pcmBuf->release();
-        g.toneErr = -12;
-        return -12;
-    }
-    addr64_t segLen = 0;
-    const uint64_t pcmPa = pcmBuf->getPhysicalSegment(0, &segLen);
-    uint8_t *pcmVa = static_cast<uint8_t *>(pcmBuf->getBytesNoCopy());
-    if (!pcmPa || !pcmVa || segLen < kTotalDmaBytes) {
-        pcmBuf->release();
-        g.toneErr = -14;
-        return -14;
+    IOBufferMemoryDescriptor *pcmBuf = nullptr;
+    uint64_t pcmPa = 0u;
+    uint8_t *pcmVa = nullptr;
+    if (g.svcDmaVa && g.svcDmaPa && gAdspS1Iova) {
+        pcmPa = g.svcDmaPa;
+        pcmVa = g.svcDmaVa;
+        IOLog("[J716F audio] tone: reuse svc DMA buffer pa=%llx (S1 already mapped)\n",
+              (unsigned long long)pcmPa);
+    } else {
+        pcmBuf = IOBufferMemoryDescriptor::inTaskWithPhysicalMask(
+            kernel_task,
+            static_cast<IOOptionBits>(kIODirectionInOut) | static_cast<IOOptionBits>(kIOMemoryPhysicallyContiguous),
+            kTotalDmaBytes, 0xFFFFFFF000ULL);
+        if (!pcmBuf || pcmBuf->prepare() != kIOReturnSuccess) {
+            if (pcmBuf) pcmBuf->release();
+            g.toneErr = -12;
+            return -12;
+        }
+        addr64_t segLen = 0;
+        pcmPa = pcmBuf->getPhysicalSegment(0, &segLen);
+        pcmVa = static_cast<uint8_t *>(pcmBuf->getBytesNoCopy());
+        if (!pcmPa || !pcmVa || segLen < kTotalDmaBytes) {
+            pcmBuf->release();
+            g.toneErr = -14;
+            return -14;
+        }
     }
 
     /* Configure apps_smmu for ADSP audio stream SID 0x1801; Q6ASM expects the stream index
@@ -1982,7 +1994,7 @@ int playTestToneLocked() {
         if (rc == 0 && (pcmPa + kTotalDmaBytes) > 0x100000000ULL) rc = -14;
     }
     if (rc != 0) {
-        pcmBuf->release();
+        if (pcmBuf) pcmBuf->release();
         g.toneErr = rc;
         return rc;
     }
@@ -2174,7 +2186,7 @@ cleanup:
                                            Q6_AFE_CLK_ID_PRI_MI2S_IBIT, 0u, 0u);
         (void)aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 500u);
     }
-    pcmBuf->release();
+    if (pcmBuf) pcmBuf->release();
     g.toneErr = rc;
     return rc;
 }
