@@ -75,6 +75,49 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	if (p->p_crash_behavior != 0 || p == initproc) {
  		proc_handle_critical_exit(p, rv);
  	}
+@@ -3595,4 +3604,42 @@
+ 
+ 	return exit_with_reason(p, W_EXITCODE(0, SIGKILL), (int *)NULL, FALSE, FALSE,
+ 	           0, reason);
+ }
++
++struct opd2101_ps_ctx {
++	char *buf;
++	size_t cap;
++	size_t pos;
++	unsigned count;
++};
++static int
++opd2101_ps_cb(proc_t p, void *arg)
++{
++	struct opd2101_ps_ctx *c = (struct opd2101_ps_ctx *)arg;
++	c->count++;
++	if (c->pos + 64 < c->cap) {
++		int n = snprintf(c->buf + c->pos, c->cap - c->pos,
++		    "[usb] PS: pid=%d ppid=%d st=%u %s\r\n",
++		    proc_getpid(p), proc_ppid(p), (unsigned)p->p_stat, p->p_name);
++		if (n > 0) {
++			c->pos += ((size_t)n < c->cap - c->pos) ? (size_t)n : (c->cap - c->pos - 1);
++		}
++	}
++	return PROC_RETURNED;
++}
++size_t j716f_live_procs_snapshot(char *buf, size_t cap);
++size_t
++j716f_live_procs_snapshot(char *buf, size_t cap)
++{
++	if (!buf || cap < 64) {
++		return 0;
++	}
++	struct opd2101_ps_ctx ctx = { .buf = buf, .cap = cap, .pos = 0, .count = 0 };
++	proc_iterate(PROC_ALLPROCLIST | PROC_NOWAITTRANS, opd2101_ps_cb, &ctx, NULL, NULL);
++	int tail = snprintf(buf + ctx.pos, cap - ctx.pos, "[usb] PS_TOTAL: %u\r\n", ctx.count);
++	if (tail > 0) {
++		ctx.pos += ((size_t)tail < cap - ctx.pos) ? (size_t)tail : (cap - ctx.pos - 1);
++	}
++	buf[ctx.pos] = '\0';
++	return ctx.pos;
++}
 --- a/bsd/kern/kern_exec.c
 +++ b/bsd/kern/kern_exec.c
 @@ -8163,6 +8163,14 @@

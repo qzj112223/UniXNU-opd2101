@@ -166,9 +166,20 @@ void native_legacy_frame_colors_observed(const uint32_t *, const uint64_t *, uin
 void native_legacy_swap_stage(unsigned) {}
 
 void native_legacy_vsync_observed(unsigned event, unsigned hz) {
+  static volatile uint32_t vsync_log_cnt = 0;
+  static volatile uint32_t vsync_ev1_cnt = 0;
   if (hz) { opd2101_legacy_vsync_hz = hz; j716f_legacy_vsync_hz = hz; }
   if (event == 1u) {
     j716f_legacy_vsync_ticks = __atomic_fetch_add(&opd2101_legacy_vsync_ticks, 1U, __ATOMIC_RELAXED) + 1U;
+    const uint32_t e1 = __atomic_fetch_add(&vsync_ev1_cnt, 1U, __ATOMIC_RELAXED);
+    if (e1 < 4u) {
+      IOLog("[OPD2101 fb] vsync event=1 hz=%u\n", hz);
+    }
+  } else {
+    const uint32_t c = __atomic_fetch_add(&vsync_log_cnt, 1U, __ATOMIC_RELAXED);
+    if (c < 16u) {
+      IOLog("[OPD2101 fb] vsync event=%u hz=%u\n", event, hz);
+    }
   }
 }
 
@@ -223,8 +234,14 @@ void native_legacy_registration_observed(IOService *) {
   IOLog("[OPD2101 fb] NativeLegacyDisplay registered in IORegistry\n");
 }
 
-void native_legacy_client_enter(task_t, uint32_t) {
-  j716f_legacy_client_calls = __atomic_fetch_add(&opd2101_legacy_client_calls, 1U, __ATOMIC_RELAXED) + 1U;
+void native_legacy_client_enter(task_t, uint32_t type) {
+  const uint32_t calls = __atomic_fetch_add(&opd2101_legacy_client_calls, 1U, __ATOMIC_RELAXED) + 1U;
+  j716f_legacy_client_calls = calls;
+  if (calls <= 16u) {
+    char pname[32] = {};
+    proc_selfname(pname, sizeof(pname));
+    IOLog("[OPD2101 fb] client enter #%u type=%u proc=%s\n", calls, type, pname);
+  }
 }
 
 void native_legacy_client_observed(IOReturn status, IOUserClient *client) {

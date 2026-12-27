@@ -114,6 +114,7 @@ extern unsigned int memorystatus_available_pages __attribute__((weak_import));
 extern uint32_t ml_outside_memory_pages __attribute__((weak_import));
 extern uint32_t ml_outside_memory_refused __attribute__((weak_import));
 extern void j716f_vm_diag_read(uint64_t out[20]) __attribute__((weak_import));
+extern size_t j716f_live_procs_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_state __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_header __attribute__((weak_import));
 extern volatile uint32_t native_data_persist_gpt __attribute__((weak_import));
@@ -926,6 +927,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr(buf);
         } else {
             s.reply.writeStr("[usb] VM: diag reader unavailable\r\n");
+        }
+    } else if (strEq(raw, "ps")) {
+        if (&j716f_live_procs_snapshot) {
+            static char ps_buf[6144];
+            j716f_live_procs_snapshot(ps_buf, sizeof(ps_buf));
+            s.reply.writeStr(ps_buf);
+        } else {
+            s.reply.writeStr("[usb] PS: unavailable\r\n");
         }
     } else if (strEq(raw, "procs")) {
         J716fProcExitStat snap[48] = {};
