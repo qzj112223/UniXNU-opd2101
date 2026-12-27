@@ -16,15 +16,10 @@ __attribute__((weak)) int j716f_backlight_set_override(uint32_t, int) { return -
 __attribute__((weak)) void j716f_backlight_snapshot(char *, size_t) {}
 __attribute__((weak)) void j716f_battery_snapshot(char *, size_t) {}
 __attribute__((weak)) void j716f_battery_usb_diag_snapshot(char *, size_t) {}
-__attribute__((weak)) volatile uint32_t j716f_buttons_changes = 0;
-__attribute__((weak)) volatile int j716f_buttons_error = 0;
-__attribute__((weak)) volatile uint32_t j716f_buttons_mask = 0;
 __attribute__((weak)) void j716f_dpu_snapshot(char *, size_t) {}
 __attribute__((weak)) void j716f_dwc3_smmu_probe_ro(char *, size_t) {}
 __attribute__((weak)) void j716f_dwc3_snapshot(char *, size_t) {}
 __attribute__((weak)) void j716f_gpu_snapshot(char *, size_t) {}
-__attribute__((weak)) void j716f_hid_diag_snapshot(char *, size_t) {}
-__attribute__((weak)) volatile uint32_t j716f_hid_events[8] = {};
 __attribute__((weak)) volatile uint32_t j716f_legacy_client_calls = 0;
 __attribute__((weak)) volatile uint32_t j716f_legacy_copy_count = 0;
 __attribute__((weak)) volatile uint64_t j716f_legacy_copy_ticks_max = 0;
@@ -72,6 +67,10 @@ __attribute__((weak)) volatile int native_staged_union_status = 0;
 __attribute__((weak)) volatile uint32_t native_touch_rows = 0;
 __attribute__((weak)) volatile uint32_t native_touch_stage = 0;
 __attribute__((weak)) volatile uint32_t native_touch_stroke_count = 0;
+__attribute__((weak)) volatile uint32_t native_touch_injecting = 0;
+__attribute__((weak)) void native_sensor_set_sink(void (*)(void *, int32_t, int32_t, int32_t, uint32_t), void *) {}
+__attribute__((weak)) void native_gyro_set_sink(void (*)(void *, int32_t, int32_t, int32_t), void *) {}
+__attribute__((weak)) void native_orient_set_sink(void (*)(void *, uint32_t), void *) {}
 __attribute__((weak)) int native_ufs_stats_text(char *, size_t) { return 0; }
 __attribute__((weak)) uint64_t sheng_cpu_idle_mach(int) { return 0; }
 }

@@ -22,6 +22,8 @@ from native_prelink import backed_offset, macho
 PRELINK_SLIDE = 0x1000000
 LEGACY_VTABLE_LEN = 358
 EXPECTED_PURE_SLOTS = [211, 213, 245, 246, 306, 307, 337, 338, 345]
+HID_VTABLE_LEN = 207
+EXPECTED_HID_PURE_SLOTS = [180]
 
 
 def require(cond: bool, why: str) -> None:
@@ -172,6 +174,82 @@ def audit_legacy_kernelcache(kc_path: Path) -> tuple[int, list[int], dict[str, i
     return legacy_vptr, vt_slid, pure, fixed_bindings
 
 
+def audit_hid_kernelcache(kc_path: Path) -> tuple[int, list[int], dict[str, int]]:
+    blob = kc_path.read_bytes()
+    img = macho(blob)
+
+    def read_slid(va_slid: int, size: int) -> bytes:
+        at = backed_offset(img['segments'], va_slid + PRELINK_SLIDE, size, len(blob))
+        require(at is not None, f'unbacked HID kernelcache VA {va_slid:#x} (+slide)')
+        return blob[at : at + size]
+
+    hid_vptr = 0xFFFFFFF005D045C0
+    hid_vt_unslid = struct.unpack(f'<{HID_VTABLE_LEN}Q', read_slid(hid_vptr, HID_VTABLE_LEN * 8))
+    require(
+        all(hid_vt_unslid) and read_slid(hid_vptr + HID_VTABLE_LEN * 8, 24) == bytes(24),
+        'unexpected IOHIDDevice vtable extent or boundary',
+    )
+    pure_target = hid_vt_unslid[EXPECTED_HID_PURE_SLOTS[0]]
+    pure = [i for i, va in enumerate(hid_vt_unslid) if va == pure_target]
+    require(pure == EXPECTED_HID_PURE_SLOTS, f'unexpected IOHIDDevice abstract slots: {pure}')
+    hid_vt_slid = [va - PRELINK_SLIDE for va in hid_vt_unslid]
+    fixed_bindings: dict[str, int] = {
+        '__ZN11IOHIDDeviceC2EPK11OSMetaClass': 0xFFFFFFF004AD94F8,
+        '__ZN11IOHIDDeviceD2Ev': 0xFFFFFFF004AD9518,
+        '__ZN11IOHIDDevice10gMetaClassE': 0xFFFFFFF006AE6FA0,
+        '__ZTV11IOHIDDevice': hid_vptr - 16,
+    }
+    return hid_vptr, hid_vt_slid, fixed_bindings
+
+
+def write_hid_abi_header() -> Path:
+    lines = [
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent',
+        '// Generated from 21H461 IOHIDDevice vtable audit.',
+        '#pragma once',
+        '#include <IOKit/IOService.h>',
+        '#include <IOKit/IOMemoryDescriptor.h>',
+        'class IOHIDDevice : public IOService {',
+        ' OSDeclareAbstractStructors(IOHIDDevice)',
+        ' unsigned char originalPrivate[0xd0 - sizeof(IOService)];',
+        'public:',
+        ' using IOService::setProperty;',
+        ' IOReturn Dispatch(IORPC) override;',
+        ' void free() override;',
+        ' bool init(OSDictionary *properties = nullptr) override;',
+        ' bool setProperty(const OSSymbol *, OSObject *) override;',
+        ' bool willTerminate(IOService *, IOOptionBits) override;',
+        ' IOReturn configureReport(IOReportChannelList *, IOReportConfigureAction, void *, void *) override;',
+        ' IOReturn updateReport(IOReportChannelList *, IOReportUpdateAction, void *, void *) override;',
+        ' bool start(IOService *) override;',
+        ' void stop(IOService *) override;',
+        ' bool handleOpen(IOService *, IOOptionBits, void *) override;',
+        ' void handleClose(IOService *, IOOptionBits) override;',
+        ' bool handleIsOpen(const IOService *) const override;',
+        ' bool matchPropertyTable(OSDictionary *, SInt32 *) override;',
+        ' IOReturn message(UInt32, IOService *, void *) override;',
+        ' IOReturn newUserClient(task_t, void *, UInt32, OSDictionary *, IOUserClient **) override;',
+    ]
+    for i in range(168, HID_VTABLE_LEN):
+        if i == 171:
+            lines.append(' virtual OSString *newTransportString() const;')
+        elif i == 173:
+            lines.append(' virtual OSString *newProductString() const;')
+        elif i == 180:
+            lines.append(' virtual IOReturn newReportDescriptor(IOMemoryDescriptor **) const = 0;')
+        elif i == 181:
+            lines.append(' virtual IOReturn handleReport(IOMemoryDescriptor *, unsigned, IOOptionBits);')
+        else:
+            lines.append(
+                f' virtual __attribute__((deprecated("Unqualified prototype: never call from source"))) void opaque{i}();'
+            )
+    lines.append('};')
+    lines.append('static_assert(sizeof(IOHIDDevice) == 0xd0, "Original device instance size");')
+    header = OUT / 'OriginalHidDeviceABI.h'
+    header.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return header
+
+
 def write_abi_header(pure: list[int]) -> Path:
     lines = [
         '// SPDX-License-Identifier: BSD-2-Clause-Patent',
@@ -291,6 +369,9 @@ def main() -> None:
     ar = find_tool(['llvm-ar', 'ar'])
     legacy_vptr, legacy_vt_slid, pure, bindings = audit_legacy_kernelcache(kc_path)
     header = write_abi_header(pure)
+    _hid_vptr, hid_vt_slid, hid_bindings = audit_hid_kernelcache(kc_path)
+    write_hid_abi_header()
+    bindings.update(hid_bindings)
 
     record_path = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
     require(record_path.is_file(), f'missing XNU compile record: {record_path}')
@@ -311,8 +392,10 @@ def main() -> None:
             shutil.copyfile(src_probe / name, probe_dir / name)
     power_dir = ROOT / 'package/power'
     usb_dir = ROOT / 'package/usb'
+    input_dir = ROOT / 'package/input'
     src_power = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/power')
     src_usb = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/usb')
+    src_input = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/input')
     if src_power.is_dir():
         power_dir.mkdir(parents=True, exist_ok=True)
         for p in src_power.iterdir():
@@ -323,13 +406,22 @@ def main() -> None:
         for p in src_usb.iterdir():
             if p.is_file():
                 shutil.copyfile(p, usb_dir / p.name)
+    if src_input.is_dir():
+        input_dir.mkdir(parents=True, exist_ok=True)
+        for p in src_input.iterdir():
+            if p.is_file():
+                shutil.copyfile(p, input_dir / p.name)
     board_display_src = probe_dir / 'Opd2101LegacyDisplayProbe.cpp'
     board_keystore_src = probe_dir / 'Opd2101KeyStoreProbe.cpp'
     cpufreq_src = power_dir / 'J716fCpuFreq.cpp'
     rpmh_src = usb_dir / 'J716fQcomRpmh.c'
     usb_cdc_src = usb_dir / 'J716fUsbDebugCdc.cpp'
     usb_stubs_src = usb_dir / 'Opd2101UsbStubs.cpp'
-    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src):
+    hid_src = input_dir / 'NativeHidInput.cpp'
+    hid_probe_src = input_dir / 'J716fHidInputProbe.cpp'
+    touch_state_src = input_dir / 'J716fTouchState.cpp'
+    buttons_src = input_dir / 'J716fButtons.c'
+    for p in (legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src):
         require(p.is_file(), f'missing source: {p}')
 
     c_flags = [
@@ -392,6 +484,36 @@ def main() -> None:
             require(i not in pure, f'unresolved abstract slot {i}: {name}')
             bindings[name] = legacy_vt_slid[i]
 
+    # 2b. Compile NativeHidInput.cpp and extract inherited IOHIDDevice vtable slot bindings
+    hid_obj = OUT / 'NativeHidInput.o'
+    hid_late = OUT / 'NativeHidInput.late.o'
+    compile_cxx(hid_src, hid_obj, ['-I', str(OUT), '-I', str(input_dir)])
+    hraw = hid_obj.read_bytes()
+    himg = macho(hraw)
+    hst = next(p for c, p, _ in himg['commands'] if c == 2)
+    hsy, hcount, hstrings, _ = struct.unpack_from('<4I', hraw, hst + 8)
+    hsymbols: list[tuple[str, int, int]] = []
+    for i in range(hcount):
+        si, kind, _, _, val = struct.unpack_from('<IBBHQ', hraw, hsy + i * 16)
+        hsymbols.append((hraw[hstrings + si:hraw.index(b'\0', hstrings + si)].decode(), val, kind))
+    hvtable = next(val for name, val, _ in hsymbols if name == '__ZTV14NativeHidInput')
+    hrelocs: dict[int, str] = {}
+    for seg in himg['segments']:
+        for sec in seg['sections']:
+            if sec['va'] <= hvtable < sec['va'] + sec['size']:
+                ro, rc = struct.unpack_from('<2I', hraw, sec['command_offset'] + 56)
+                for i in range(rc):
+                    offset, bits = struct.unpack_from('<2I', hraw, ro + i * 8)
+                    if (bits >> 27) & 1 and (bits >> 28) == 0 and ((bits >> 25) & 3) == 3:
+                        hrelocs[sec['va'] + offset] = hsymbols[bits & 0xFFFFFF][0]
+    hcompiled = [hrelocs.get(hvtable + 16 + i * 8) for i in range(HID_VTABLE_LEN)]
+    require(all(hcompiled), 'NativeHidInput vtable missing entries')
+    for i, name in enumerate(hcompiled):
+        if name and '11IOHIDDevice' in name and not name.startswith(('__ZN14NativeHidInput', '__ZNK14NativeHidInput')):
+            require(i not in EXPECTED_HID_PURE_SLOTS, f'unresolved HID abstract slot {i}: {name}')
+            bindings[name] = hid_vt_slid[i]
+    make_late_macho(hid_obj, hid_late, '__GLOBAL__sub_I_NativeHidInput.cpp')
+
     asm_path = OUT / 'original-bindings.S'
     asm_path.write_text(
         ''.join(f'.globl {name}\n.set {name}, {va:#x}\n' for name, va in sorted(bindings.items())),
@@ -420,19 +542,25 @@ def main() -> None:
     rpmh_obj = OUT / 'J716fQcomRpmh.o'
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
     usb_stubs_obj = OUT / 'Opd2101UsbStubs.o'
+    hid_probe_obj = OUT / 'J716fHidInputProbe.o'
+    touch_state_obj = OUT / 'J716fTouchState.o'
+    buttons_obj = OUT / 'J716fButtons.o'
     compile_cxx(board_display_src, display_probe_obj, ['-I', str(OUT)])
     compile_cxx(board_keystore_src, keystore_probe_obj, ['-I', str(OUT)])
     compile_cxx(cpufreq_src, cpufreq_obj, [])
     compile_c(rpmh_src, rpmh_obj, ['-I', str(usb_dir)])
     compile_cxx(usb_cdc_src, usb_cdc_obj, ['-I', str(usb_dir)])
     compile_cxx(usb_stubs_src, usb_stubs_obj, [])
+    compile_cxx(hid_probe_src, hid_probe_obj, ['-I', str(OUT), '-I', str(input_dir)])
+    compile_cxx(touch_state_src, touch_state_obj, ['-I', str(input_dir)])
+    compile_c(buttons_src, buttons_obj, ['-I', str(input_dir)])
 
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj]
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj]
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},

@@ -35,6 +35,21 @@ extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService 
 extern "C" void opd2101_keystore_probe(void);
 extern "C" void j716f_usb_debug_probe(void);
 extern "C" void j716f_cpufreq_probe(void);
+extern "C" void j716f_hid_input_probe(void);
+extern "C" void j716f_buttons_probe(void);
+extern "C" volatile uint32_t j716f_legacy_stage;
+extern "C" volatile uint32_t j716f_legacy_frame_count;
+extern "C" volatile uint32_t j716f_legacy_swap_accepted;
+extern "C" volatile uint32_t j716f_legacy_swap_rejected;
+extern "C" volatile uint32_t j716f_legacy_transfer_calls;
+extern "C" volatile uint32_t j716f_legacy_client_calls;
+extern "C" volatile uint32_t j716f_legacy_gpu_handoff_ready;
+extern "C" volatile uint32_t j716f_legacy_gpu_fallbacks;
+extern "C" volatile uint32_t j716f_legacy_vsync_hz;
+extern "C" volatile uint32_t j716f_legacy_vsync_ticks;
+extern "C" volatile uint32_t j716f_legacy_copy_count;
+extern "C" volatile uint64_t j716f_legacy_copy_ticks_total;
+extern "C" volatile uint64_t j716f_legacy_copy_ticks_max;
 
 namespace {
 IOService *g_pending_display = nullptr;
@@ -138,6 +153,7 @@ void native_legacy_surface_rejected(uint64_t width, uint64_t height, uint32_t fo
 void native_legacy_frame_observed(unsigned kind, uint64_t count, uint64_t minx, uint64_t miny,
                                   uint64_t maxx, uint64_t maxy) {
   const uint32_t n = __atomic_fetch_add(&opd2101_legacy_frame_count, 1U, __ATOMIC_RELAXED);
+  j716f_legacy_frame_count = n + 1U;
   if (n < 16) {
     IOLog("[OPD2101 fb] frame %u kind=%u lit=%llu box=(%llu,%llu)-(%llu,%llu)\n",
           n, kind, static_cast<unsigned long long>(count),
@@ -150,18 +166,19 @@ void native_legacy_frame_colors_observed(const uint32_t *, const uint64_t *, uin
 void native_legacy_swap_stage(unsigned) {}
 
 void native_legacy_vsync_observed(unsigned event, unsigned hz) {
-  if (hz) opd2101_legacy_vsync_hz = hz;
+  if (hz) { opd2101_legacy_vsync_hz = hz; j716f_legacy_vsync_hz = hz; }
   if (event == 1u) {
-    __atomic_fetch_add(&opd2101_legacy_vsync_ticks, 1U, __ATOMIC_RELAXED);
+    j716f_legacy_vsync_ticks = __atomic_fetch_add(&opd2101_legacy_vsync_ticks, 1U, __ATOMIC_RELAXED) + 1U;
   }
 }
 
 void native_legacy_swap_validation_observed(bool accepted, unsigned reason, const void *,
                                             const void *) {
   if (accepted) {
-    __atomic_fetch_add(&opd2101_legacy_swap_accepted, 1U, __ATOMIC_RELAXED);
+    j716f_legacy_swap_accepted = __atomic_fetch_add(&opd2101_legacy_swap_accepted, 1U, __ATOMIC_RELAXED) + 1U;
   } else {
     const uint32_t r = __atomic_fetch_add(&opd2101_legacy_swap_rejected, 1U, __ATOMIC_RELAXED) + 1U;
+    j716f_legacy_swap_rejected = r;
     opd2101_legacy_swap_last_reason = reason;
     if (r <= 8) {
       IOLog("[OPD2101 fb] swap rejected reason=%u count=%u\n", reason, r);
@@ -180,6 +197,7 @@ void native_legacy_copy_timing_observed(uint64_t ticks, uint64_t) {
 
 void native_legacy_transfer_observed(IOReturn status, const void *, uint64_t bytes) {
   const uint32_t calls = __atomic_fetch_add(&opd2101_legacy_transfer_calls, 1U, __ATOMIC_RELAXED) + 1U;
+  j716f_legacy_transfer_calls = calls;
   opd2101_legacy_transfer_status = status;
   if (status != kIOReturnSuccess && calls <= 8) {
     IOLog("[OPD2101 fb] transfer failed status=0x%x bytes=%llu\n",
@@ -206,7 +224,7 @@ void native_legacy_registration_observed(IOService *) {
 }
 
 void native_legacy_client_enter(task_t, uint32_t) {
-  __atomic_fetch_add(&opd2101_legacy_client_calls, 1U, __ATOMIC_RELAXED);
+  j716f_legacy_client_calls = __atomic_fetch_add(&opd2101_legacy_client_calls, 1U, __ATOMIC_RELAXED) + 1U;
 }
 
 void native_legacy_client_observed(IOReturn status, IOUserClient *client) {
@@ -312,6 +330,8 @@ void native_legacy_display_probe(void) {
 
 void native_legacy_display_late_probe(void) {
   opd2101_keystore_probe();
+  j716f_hid_input_probe();
+  j716f_buttons_probe();
   j716f_usb_debug_probe();
   j716f_cpufreq_probe();
 
@@ -410,6 +430,7 @@ void native_legacy_display_late_probe(void) {
             g_active_display = display;
             g_active_nub = nub;
             opd2101_legacy_stage = 10;
+            j716f_legacy_stage = 10;
             finishUnitScalePolicy(true);
             OSSafeReleaseNULL(dt_parent);
             OSSafeReleaseNULL(ranges);
