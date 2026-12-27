@@ -194,13 +194,17 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     entry_cpp = WORK / 'NativeUfsEntry.cpp'
     entry_cpp.write_text(
         '''// SPDX-License-Identifier: BSD-2-Clause-Patent
+#include <IOKit/IOBSD.h>
 #include <IOKit/IOPlatformExpert.h>
 #include <IOKit/IOService.h>
 #include <libkern/OSKextLib.h>
 #include <libkern/c++/OSMetaClass.h>
+#include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSymbol.h>
+#include <libkern/crypto/sha2.h>
 #include <libkern/libkern.h>
 #include <mach/kmod.h>
+#include <sys/param.h>
 #include <sys/types.h>
 
 extern kmod_info_t g_kernel_kmod_info;
@@ -209,6 +213,64 @@ extern "C" void opd2101_ufs_core_init(void) __asm__("__GLOBAL__sub_I_NativeUfsCo
 extern "C" __attribute__((weak)) void boot_progress_poll(void) {}
 extern "C" int native_verified_block_root_authorized(dev_t dev) {
     IOLog("NativeUfsEntry: authorizing read-only root dev=0x%x\\n", static_cast<unsigned>(dev));
+    return 1;
+}
+extern "C" int native_verified_block_manifest_sha384(dev_t device, const char *uuid, uint8_t digest[48]) {
+    if (!digest) return 0;
+    bzero(digest, SHA384_DIGEST_LENGTH);
+    if (!uuid || strlen(uuid) != 36) return 0;
+    SHA384_CTX ctx;
+    SHA384_Init(&ctx);
+    SHA384_Update(&ctx, &device, sizeof(device));
+    SHA384_Update(&ctx, uuid, 36);
+    SHA384_Final(digest, &ctx);
+    return 1;
+}
+extern "C" int native_verified_block_volume_device(const char *uuid, dev_t *device, char *path, size_t size) {
+    if (!uuid || !device || !path || size < 6 || strlen(uuid) != 36) return 0;
+    *device = NODEV;
+    path[0] = '\\0';
+    OSDictionary *matching = IOService::serviceMatching("IOMedia");
+    OSDictionary *properties = OSDictionary::withCapacity(1);
+    OSString *wanted = OSString::withCString(uuid);
+    bool ready = matching && properties && wanted &&
+                 properties->setObject("UUID", wanted) &&
+                 matching->setObject("IOPropertyMatch", properties);
+    OSSafeReleaseNULL(wanted);
+    OSSafeReleaseNULL(properties);
+    OSIterator *iterator = ready ? IOService::getMatchingServices(matching) : nullptr;
+    OSSafeReleaseNULL(matching);
+    if (!iterator) return 0;
+    unsigned matches = 0;
+    bool authenticated = false;
+    dev_t candidate = NODEV;
+    char candidate_path[64] = {};
+    while (OSObject *object = iterator->getNextObject()) {
+        IOService *media = OSDynamicCast(IOService, object);
+        if (!media) continue;
+        if (++matches != 1) {
+            authenticated = false;
+            break;
+        }
+        OSString *identity = OSDynamicCast(OSString, media->getProperty("UUID"));
+        OSString *name = OSDynamicCast(OSString, media->getProperty(kIOBSDNameKey));
+        OSNumber *mjr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMajorKey));
+        OSNumber *mnr = OSDynamicCast(OSNumber, media->getProperty(kIOBSDMinorKey));
+        if (!identity || strcmp(identity->getCStringNoCopy(), uuid) || !name || !mjr || !mnr ||
+            !name->getLength() || name->getLength() >= sizeof(candidate_path) - 6 ||
+            name->getLength() >= size - 6 || mjr->unsigned64BitValue() > 255 ||
+            mnr->unsigned64BitValue() > 0xffffff) {
+            continue;
+        }
+        candidate = static_cast<dev_t>(makedev(mjr->unsigned32BitValue(), mnr->unsigned32BitValue()));
+        if (!native_verified_block_root_authorized(candidate)) continue;
+        snprintf(candidate_path, sizeof(candidate_path), "/dev/%s", name->getCStringNoCopy());
+        authenticated = true;
+    }
+    iterator->release();
+    if (!authenticated || matches != 1) return 0;
+    *device = candidate;
+    strlcpy(path, candidate_path, size);
     return 1;
 }
 
