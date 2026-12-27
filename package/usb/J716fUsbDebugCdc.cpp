@@ -949,7 +949,7 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                 ++arg;
             }
             if (pid > 0) {
-                static char th_buf[6144];
+                static char th_buf[24576];
                 j716f_threads_dump(pid, th_buf, sizeof(th_buf));
                 s.reply.writeStr(th_buf);
             } else {

@@ -247,7 +247,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
  	native_owner_data_status = error;
 --- a/osfmk/kern/thread.c
 +++ b/osfmk/kern/thread.c
-@@ -4374,3 +4374,50 @@ dtrace_thread_didexec(thread_t thread)
+@@ -4374,3 +4374,74 @@ dtrace_thread_didexec(thread_t thread)
  	thread->t_dtrace_flags |= TH_DTRACE_EXECSUCCESS;
  }
  #endif /* CONFIG_DTRACE */
@@ -261,6 +261,8 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	size_t pos = 0;
 +	unsigned count = 0;
 +	int n;
++	extern kern_return_t vm_map_read_user(vm_map_t map, vm_map_offset_t src_addr, void *dst_p, vm_size_t size);
++	extern vm_map_t get_task_map(task_t task);
 +
 +	if (!task || !out || cap < 128) {
 +		return 0;
@@ -270,7 +272,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	    (void *)task, task->thread_count);
 +	if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
 +	queue_iterate(&task->threads, th, thread_t, task_threads) {
-+		uint64_t pc = 0, lr = 0, sp = 0;
++		uint64_t pc = 0, lr = 0, sp = 0, fp = 0;
 +		arm_saved_state_t *ss;
 +		if (pos + 160 >= cap) {
 +			break;
@@ -281,16 +283,38 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +			if (is_saved_state64(ss)) {
 +				lr = saved_state64(ss)->lr;
 +				sp = saved_state64(ss)->sp;
++				fp = saved_state64(ss)->fp;
 +			}
 +		}
 +		n = snprintf(out + pos, cap - pos,
-+		    "[usb] TH id=%llu st=0x%x spri=%d bpri=%d wev=%p bh=%u pc=0x%llx lr=0x%llx sp=0x%llx\r\n",
++		    "[usb] TH id=%llu st=0x%x spri=%d bpri=%d wev=%p bh=%u pc=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx\r\n",
 +		    (unsigned long long)thread_tid(th), (unsigned)th->state,
 +		    (int)th->sched_pri, (int)th->base_pri,
 +		    (void *)th->wait_event, (unsigned)th->block_hint,
-+		    (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)sp);
++		    (unsigned long long)pc, (unsigned long long)lr, (unsigned long long)sp,
++		    (unsigned long long)fp);
 +		if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
 +		count++;
++		if (fp) {
++			uint64_t f = fp;
++			for (unsigned d = 0; d < 24 && pos + 72 < cap; ++d) {
++				uint64_t frame[2] = {0, 0};
++				if ((f & 7) || f < 0x1000) {
++					break;
++				}
++				if (vm_map_read_user(get_task_map(task), f, frame, sizeof(frame)) != 0) {
++					break;
++				}
++				n = snprintf(out + pos, cap - pos, "[usb] BT id=%llu #%u fp=0x%llx ret=0x%llx\r\n",
++				    (unsigned long long)thread_tid(th), d,
++				    (unsigned long long)f, (unsigned long long)frame[1]);
++				if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
++				if (!frame[0] || frame[0] == f) {
++					break;
++				}
++				f = frame[0];
++			}
++		}
 +	}
 +	n = snprintf(out + pos, cap - pos, "[usb] THREADS_TOTAL: %u\r\n", count);
 +	if (n > 0) pos += ((size_t)n < cap - pos) ? (size_t)n : (cap - pos - 1);
@@ -298,6 +322,7 @@ TB-J716F VM swap wakeup, complete VM page accounting reader, and process exit di
 +	out[pos] = '\0';
 +	return pos;
 +}
+
 --- a/osfmk/vm/vm_shared_region.c
 +++ b/osfmk/vm/vm_shared_region.c
 @@ -4040,3 +4040,22 @@ vm_shared_region_root_dir(
