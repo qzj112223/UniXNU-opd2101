@@ -40,6 +40,7 @@ extern "C" void j716f_buttons_probe(void);
 extern "C" void opd2101_touch_start(void);
 extern "C" void opd2101_backlight_start(void);
 extern "C" void opd2101_audio_start(void);
+extern "C" void opd2101_pcie_start(void);
 extern "C" void j716f_battery_probe(void);
 extern "C" void j716f_gpu_probe(void);
 extern "C" void j716f_dpu_probe(void);
@@ -360,6 +361,7 @@ void native_legacy_display_late_probe(void) {
   opd2101_touch_start();
   opd2101_backlight_start();
   opd2101_audio_start();
+  opd2101_pcie_start();
   j716f_battery_probe();
   j716f_gpu_probe();
   j716f_dpu_probe();
