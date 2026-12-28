@@ -509,6 +509,43 @@ extern "C" int opd2101_tfa_coldboot_try(void)
     return 0;
 }
 
+/* Vendor order refined: tfa98xx_init puts the DSP in reset (CF_CONTROLS bit0 RST=1) and keeps it
+ * there through the ACS coldboot; the reset is only released after the patch load. Try that:
+ * RST=1 -> write IOMEM 0x8100=1 until ACS=1 -> (patch is a dummy) -> RST=0. */
+extern "C" int opd2101_tfa_coldboot2_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r11 = 0;
+        if (!ampRead16(addr, 0x11, r11)) continue;
+        if (!((r11 >> 7) & 1u)) {
+            IOLog("OPD2101 tfa[0x%02x]: coldboot2 skipped (clks=0 r11=%04x)\n", addr, r11);
+            continue;
+        }
+        uint16_t ctrl = 0;
+        if (!ampRead16(addr, 0x90, ctrl)) continue;
+        (void)ampWrite16(addr, 0x90, static_cast<uint16_t>(ctrl | 1u));       /* RST = 1 */
+        uint16_t c1 = 0;
+        (void)ampRead16(addr, 0x90, c1);
+        bool acs = false;
+        uint16_t r10 = 0;
+        for (int t = 0; t < 10; ++t) {
+            (void)ampWriteDspMem(addr, 0x8100, 1, 3);                          /* IOMEM 0x8100 = 1 */
+            (void)ampRead16(addr, 0x10, r10);
+            if ((r10 >> 9) & 1u) { acs = true; break; }
+        }
+        uint16_t c2 = 0;
+        (void)ampRead16(addr, 0x90, c2);
+        (void)ampWrite16(addr, 0x90, static_cast<uint16_t>(c2 & ~1u));        /* RST = 0 */
+        uint16_t r10b = 0, r11b = 0;
+        (void)ampRead16(addr, 0x10, r10b);
+        (void)ampRead16(addr, 0x11, r11b);
+        IOLog("OPD2101 tfa[0x%02x]: coldboot2 rst %04x->%04x acs=%u r10=%04x r11=%04x\n",
+              addr, c1, c2, acs ? 1u : 0u, r10b, r11b);
+    }
+    return 0;
+}
+
 /* Brief trace after MANSCONF: 0x00 SYS_CONTROL0, 0x01, 0x10 flags, 0x11 PLLS/CLKS/SWS/AMPS/AREF,
  * 0x15 BATS, 0x16 TEMPS, 0x17 VDDPS (supplies / protection). */
 extern "C" int opd2101_tfa_brief(const char *tag, unsigned round)

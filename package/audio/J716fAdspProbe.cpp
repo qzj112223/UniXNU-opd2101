@@ -1455,6 +1455,7 @@ extern "C" int opd2101_tfa_tdme_try(void);
 extern "C" int opd2101_tfa_mansconf_try(void);
 extern "C" int opd2101_tfa_brief(const char *tag, unsigned round);
 extern "C" int opd2101_tfa_coldboot_try(void);
+extern "C" int opd2101_tfa_coldboot2_try(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
@@ -2654,8 +2655,8 @@ int svcOpenOutputLocked() {
     (void)opd2101_tfa_mansconf_try();
     /* Trace: does the TFA stay clocked after MANSCONF, or fall back to cold? */
     opd2101_tfa_brief("svc", 0);
-    /* Vendor order: with CLKS up, trigger the ACS coldboot (DSP). */
-    (void)opd2101_tfa_coldboot_try();
+    /* Vendor order: with CLKS up, trigger the ACS coldboot (DSP) with RST held. */
+    (void)opd2101_tfa_coldboot2_try();
     IOSleep(50);
     opd2101_tfa_brief("svc", 1);
     IOSleep(200);
