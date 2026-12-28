@@ -546,6 +546,112 @@ extern "C" int opd2101_tfa_coldboot2_try(void)
     return 0;
 }
 
+/* Vendor state order: INIT_CF = SBSL/SWS 0, MANSCONF 1, PWDN 0, wait CLKS; then OPERATING = SWS 1.
+ * Try that explicitly: clear SWS (reg 0x11 bit13), set MANSCONF, poll CLKS, then set SWS. */
+extern "C" int opd2101_tfa_operate_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r11 = 0, r01 = 0;
+        if (!ampRead16(addr, 0x11, r11)) continue;
+        if (r11 & 0x2000u) {
+            (void)ampWrite16(addr, 0x11, static_cast<uint16_t>(r11 & ~0x2000u));   /* SWS = 0 */
+        }
+        (void)ampRead16(addr, 0x01, r01);
+        (void)ampWrite16(addr, 0x01, static_cast<uint16_t>(r01 | 0x0004u));         /* MANSCONF = 1 */
+        uint16_t r11c = 0;
+        for (unsigned k = 0; k < 20u; ++k) {
+            IOSleep(5);
+            (void)ampRead16(addr, 0x11, r11c);
+            if (r11c & 0x0080u) break;                                              /* CLKS */
+        }
+        (void)ampWrite16(addr, 0x11, static_cast<uint16_t>(r11c | 0x2000u));        /* SWS = 1 */
+        uint16_t r11d = 0, r00d = 0, r01d = 0;
+        (void)ampRead16(addr, 0x11, r11d);
+        (void)ampRead16(addr, 0x00, r00d);
+        (void)ampRead16(addr, 0x01, r01d);
+        IOLog("OPD2101 tfa[0x%02x]: operate initcf r11=%04x -> r00=%04x r01=%04x r11=%04x (clks=%u plls=%u sws=%u)\n",
+              addr, r11c, r00d, r01d, r11d, (r11d >> 7) & 1u, (r11d >> 6) & 1u, (r11d >> 13) & 1u);
+    }
+    return 0;
+}
+
+/* Fine-grained watch: poll reg 0x11 (CLKS/PLLS/SWS/AMPS/AREF/DCDC active) every 5 ms and log
+ * only the transitions, to see the exact order in which the chip drops out. */
+extern "C" int opd2101_tfa_watch(unsigned ms)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t prev = 0xffff;
+        unsigned changes = 0;
+        for (unsigned k = 0; k < ms / 5u; ++k) {
+            uint16_t r11 = 0;
+            if (!ampRead16(addr, 0x11, r11)) break;
+            if (k == 0) {
+                prev = r11;
+                IOLog("OPD2101 tfaW[0x%02x @0ms]: r11=%04x\n", addr, r11);
+            } else if (r11 != prev) {
+                IOLog("OPD2101 tfaW[0x%02x @%ums]: r11 %04x -> %04x\n", addr, k * 5u, prev, r11);
+                prev = r11;
+                if (++changes > 6u) break;
+            }
+            IOSleep(5);
+        }
+    }
+    return 0;
+}
+
+/* Experiment: run the amplifier without the DC-DC boost (DCA=0, AMPE=1) to see whether the
+ * DCDC boost is what trips the chip ~50 ms after enable. */
+extern "C" int opd2101_tfa_noboost_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r00 = 0;
+        if (!ampRead16(addr, 0x00, r00)) continue;
+        (void)ampWrite16(addr, 0x00, static_cast<uint16_t>((r00 & ~0x0010u) | 0x0008u));
+        uint16_t r00b = 0, r11 = 0;
+        (void)ampRead16(addr, 0x00, r00b);
+        (void)ampRead16(addr, 0x11, r11);
+        IOLog("OPD2101 tfa[0x%02x]: noboost r00 %04x -> %04x r11=%04x\n", addr, r00, r00b, r11);
+    }
+    return 0;
+}
+
+/* Experiment: bypass the amplifier OCP (BYPOCP = reg 0x00 bit11 = 0x0800) and see whether the
+ * chip still drops to cold ~50-250 ms after being put into operation. */
+extern "C" int opd2101_tfa_bypocp_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r00 = 0;
+        if (!ampRead16(addr, 0x00, r00)) continue;
+        (void)ampWrite16(addr, 0x00, static_cast<uint16_t>(r00 | 0x0800u));
+        uint16_t r00b = 0, r10 = 0;
+        (void)ampRead16(addr, 0x00, r00b);
+        (void)ampRead16(addr, 0x10, r10);
+        IOLog("OPD2101 tfa[0x%02x]: BYPOCP r00 %04x -> %04x r10=%04x\n", addr, r00, r00b, r10);
+    }
+    return 0;
+}
+
+/* Keepalive: the TFA drops back to cold (MANSCONF=0, CLKS=0) ~50-250 ms after MANSCONF.
+ * Re-arm MANSCONF (reg 0x01 bit2) whenever it reads back 0. Returns how many amps were re-armed. */
+extern "C" int opd2101_tfa_keepalive_tick(void)
+{
+    unsigned rearm = 0;
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r01 = 0;
+        if (!ampRead16(addr, 0x01, r01)) continue;
+        if ((r01 & 0x0004u) == 0u) {
+            (void)ampWrite16(addr, 0x01, static_cast<uint16_t>(r01 | 0x0004u));
+            ++rearm;
+        }
+    }
+    return static_cast<int>(rearm);
+}
+
 /* Brief trace after MANSCONF: 0x00 SYS_CONTROL0, 0x01, 0x10 flags, 0x11 PLLS/CLKS/SWS/AMPS/AREF,
  * 0x15 BATS, 0x16 TEMPS, 0x17 VDDPS (supplies / protection). */
 extern "C" int opd2101_tfa_brief(const char *tag, unsigned round)
