@@ -487,6 +487,49 @@ extern "C" int opd2101_tfa_mansconf_try(void)
     return 0;
 }
 
+/* Vendor order: once PLLS/CLKS are up (after MANSCONF), trigger the DSP coldboot via ACS
+ * (CF_CONTROLS 0x8100 = 1) and report what the amp says. */
+extern "C" int opd2101_tfa_coldboot_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r11 = 0;
+        if (!ampRead16(addr, 0x11, r11)) continue;
+        if (!((r11 >> 7) & 1u)) {
+            IOLog("OPD2101 tfa[0x%02x]: coldboot skipped (clks=0 r11=%04x)\n", addr, r11);
+            continue;
+        }
+        const bool ok = ampColdboot(addr);
+        uint16_t r10 = 0, r11b = 0;
+        (void)ampRead16(addr, 0x10, r10);
+        (void)ampRead16(addr, 0x11, r11b);
+        IOLog("OPD2101 tfa[0x%02x]: coldboot ok=%u r10=%04x r11=%04x acs=%u\n",
+              addr, ok ? 1u : 0u, r10, r11b, (r10 >> 9) & 1u);
+    }
+    return 0;
+}
+
+/* Brief trace after MANSCONF: 0x00 SYS_CONTROL0, 0x01, 0x10 flags, 0x11 PLLS/CLKS/SWS/AMPS/AREF,
+ * 0x15 BATS, 0x16 TEMPS, 0x17 VDDPS (supplies / protection). */
+extern "C" int opd2101_tfa_brief(const char *tag, unsigned round)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r00 = 0xffff, r01 = 0xffff, r10 = 0xffff, r11 = 0xffff;
+        uint16_t r15 = 0xffff, r16 = 0xffff, r17 = 0xffff;
+        if (!ampRead16(addr, 0x00, r00)) continue;
+        (void)ampRead16(addr, 0x01, r01);
+        (void)ampRead16(addr, 0x10, r10);
+        (void)ampRead16(addr, 0x11, r11);
+        (void)ampRead16(addr, 0x15, r15);
+        (void)ampRead16(addr, 0x16, r16);
+        (void)ampRead16(addr, 0x17, r17);
+        IOLog("OPD2101 tfaB[%s#%u 0x%02x]: r00=%04x r01=%04x r10=%04x r11=%04x bats=%04x temp=%04x vddp=%04x\n",
+              tag ? tag : "?", round, addr, r00, r01, r10, r11, r15, r16, r17);
+    }
+    return 0;
+}
+
 extern "C" void opd2101_audio_amp_snapshot(char *out, size_t cap)
 {
     if (!out || !cap) return;

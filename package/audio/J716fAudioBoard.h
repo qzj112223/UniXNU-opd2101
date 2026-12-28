@@ -141,6 +141,12 @@ extern "C" {
 #define J716F_AUDIO_BITS               16u
 #define J716F_AUDIO_BCLK_HZ            (J716F_AUDIO_SAMPLE_RATE * J716F_AUDIO_CHANNELS * J716F_AUDIO_BITS) /* 1,536,000 Hz */
 
+/* OPD2101: the TFA9874 container configures TDM as 32-bit slots (TDMSLLN=31, TDMSSIZE=31),
+ * so the PRI_MI2S interface must use 32-bit words: BCLK = 48k * 2 * 32 = 3,072,000 Hz.
+ * (16-bit / 1.536 MHz raised TDMERR on the amp.) */
+#define OPD2101_TFA_I2S_BITS           32u
+#define OPD2101_TFA_I2S_BCLK_HZ        (J716F_AUDIO_SAMPLE_RATE * J716F_AUDIO_CHANNELS * OPD2101_TFA_I2S_BITS)
+
 /* ---- Stage D4: SM8250 Bolero VA/TX Macro + LPI TLMM + PM8150B DMIC Switches ----
  * Verified against TB-J716F stock DTB (lpi_pinctrl@33c0000, va-macro@3370000,
  * tx-macro@3220000, sound/qcom,msm-dmic-{sel,en}-gpio) and stock mixer_paths_mtp.xml:

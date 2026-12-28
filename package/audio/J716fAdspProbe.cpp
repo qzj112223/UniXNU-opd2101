@@ -1453,6 +1453,8 @@ extern "C" int opd2101_tfa_amps_ready(void);
 extern "C" int opd2101_tfa_status_now(void);
 extern "C" int opd2101_tfa_tdme_try(void);
 extern "C" int opd2101_tfa_mansconf_try(void);
+extern "C" int opd2101_tfa_brief(const char *tag, unsigned round);
+extern "C" int opd2101_tfa_coldboot_try(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
@@ -2016,7 +2018,7 @@ int playTestToneLocked() {
     g.toneStage = 4;
     tok = ++g.aprTokenSeq;
     plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
-                                       Q6_AFE_CLK_ID_PRI_MI2S_IBIT, J716F_AUDIO_BCLK_HZ, 1u);
+                                       Q6_AFE_CLK_ID_PRI_MI2S_IBIT, OPD2101_TFA_I2S_BCLK_HZ, 1u);
     rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
     if (rc != 0) goto cleanup;
 
@@ -2024,7 +2026,7 @@ int playTestToneLocked() {
     tok = ++g.aprTokenSeq;
     plen = j716f_q6afe_build_i2s_cfg(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
                                      Q6_AFE_I2S_SD1, Q6_AFE_I2S_STEREO,
-                                     Q6_AFE_I2S_WS_SRC_INTERNAL, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+                                     Q6_AFE_I2S_WS_SRC_INTERNAL, OPD2101_TFA_I2S_BITS, J716F_AUDIO_SAMPLE_RATE);
     rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
     if (rc != 0) goto cleanup;
 
@@ -2629,14 +2631,14 @@ int svcOpenOutputLocked() {
     /* 1. Q6AFE PRI_MI2S_RX clock + I2S SD1 stereo + start */
     tok = ++g.aprTokenSeq;
     plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
-                                       Q6_AFE_CLK_ID_PRI_MI2S_IBIT, J716F_AUDIO_BCLK_HZ, 1u);
+                                       Q6_AFE_CLK_ID_PRI_MI2S_IBIT, OPD2101_TFA_I2S_BCLK_HZ, 1u);
     rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
     if (rc != 0) goto fail;
 
     tok = ++g.aprTokenSeq;
     plen = j716f_q6afe_build_i2s_cfg(pkt, sizeof(pkt), tok, Q6_AFE_PORT_PRI_MI2S_RX,
                                      Q6_AFE_I2S_SD1, Q6_AFE_I2S_STEREO,
-                                     Q6_AFE_I2S_WS_SRC_INTERNAL, J716F_AUDIO_BITS, J716F_AUDIO_SAMPLE_RATE);
+                                     Q6_AFE_I2S_WS_SRC_INTERNAL, OPD2101_TFA_I2S_BITS, J716F_AUDIO_SAMPLE_RATE);
     rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
     if (rc != 0) goto fail;
 
@@ -2645,6 +2647,21 @@ int svcOpenOutputLocked() {
     rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
     if (rc != 0) goto fail;
     afeStarted = true;
+
+    /* OPD2101 TFA9874: now that the PRI_MI2S bit clock is live, set MANSCONF
+     * (0x0120 = reg 0x01 bit2). The container's 52 bitfields never set it, and
+     * without it the TFA PLL never locks (PLLS/CLKS=0, amp stays cold). */
+    (void)opd2101_tfa_mansconf_try();
+    /* Trace: does the TFA stay clocked after MANSCONF, or fall back to cold? */
+    opd2101_tfa_brief("svc", 0);
+    /* Vendor order: with CLKS up, trigger the ACS coldboot (DSP). */
+    (void)opd2101_tfa_coldboot_try();
+    IOSleep(50);
+    opd2101_tfa_brief("svc", 1);
+    IOSleep(200);
+    opd2101_tfa_brief("svc", 2);
+    IOSleep(750);
+    opd2101_tfa_brief("svc", 3);
 
     /* 2. Power up all present CS35L41 amps */
     {
