@@ -7,3 +7,4 @@ opd2101-skip-setup.patch
 opd2101-union-statfs-fsid.patch
 opd2101-vm-exit-diag.patch
 opd2101-window-outside-memory-adoption.patch
+opd2101-audio-hal-mount.patch
