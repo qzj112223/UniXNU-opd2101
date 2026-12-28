@@ -625,6 +625,12 @@ extern "C" int opd2101_tfa_operate_try(void)
             if (r11c & 0x0080u) break;                                              /* CLKS */
         }
         (void)ampWrite16(addr, 0x11, static_cast<uint16_t>(r11c | 0x2000u));        /* SWS = 1 */
+        /* Vendor OPERATING for non-probus (= TFA9874): SBSL "Coolflux configured" = 1.
+         * TFA2 family map: SBSL = 0x0050 -> reg 0x00 bit5 (0x0020); not named in the 9874 table. */
+        uint16_t r00s = 0;
+        if (ampRead16(addr, 0x00, r00s)) {
+            (void)ampWrite16(addr, 0x00, static_cast<uint16_t>(r00s | 0x0020u));
+        }
         uint16_t r11d = 0, r00d = 0, r01d = 0;
         (void)ampRead16(addr, 0x11, r11d);
         (void)ampRead16(addr, 0x00, r00d);
