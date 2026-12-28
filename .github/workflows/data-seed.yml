@@ -8,7 +8,7 @@ on:
         required: true
         type: choice
         default: '16'
-        options: ['3', '4', '8', '16', '25', '32', '64']
+        options: ['3', '4', '8', '16', '25', '32', '52', '64']
   push:
     tags:
       - 'run-data-seed-*'
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   data-seed:
-    runs-on: macos-26
+    runs-on: macos-27
     timeout-minutes: 120
     env:
       DATA_GIB: ${{ inputs.data_gib || '16' }}
