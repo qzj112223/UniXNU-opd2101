@@ -50,8 +50,9 @@ struct buttons_power_hold {
 };
 
 static inline uint32_t buttons_mask(uint8_t pon_rt_sts, uint8_t gpio6_rt_sts) {
-    return ((pon_rt_sts & BTN_PON_KPDPWR) ? BTN_POWER : 0) | ((pon_rt_sts & BTN_PON_RESIN) ? BTN_VOLUME_DOWN : 0) |
-           ((gpio6_rt_sts & BTN_GPIO_IN) ? 0 : BTN_VOLUME_UP);
+    /* OPD2101 live.dts:3193: PON RESIN = KEY_VOLUMEUP (0x73), PM8150 GPIO6 = KEY_VOLUMEDOWN (inverted vs TB-J716F). */
+    return ((pon_rt_sts & BTN_PON_KPDPWR) ? BTN_POWER : 0) | ((pon_rt_sts & BTN_PON_RESIN) ? BTN_VOLUME_UP : 0) |
+           ((gpio6_rt_sts & BTN_GPIO_IN) ? 0 : BTN_VOLUME_DOWN);
 }
 
 // A new mask counts once it has been read the same `samples` times in a row (the DT's debounce: 15 ms for volume up; the PON

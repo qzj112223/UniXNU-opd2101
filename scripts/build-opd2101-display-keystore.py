@@ -419,6 +419,13 @@ def main() -> None:
         for p in src_audio.iterdir():
             if p.is_file():
                 shutil.copyfile(p, audio_dir / p.name)
+    wireless_dir = ROOT / 'package/wireless'
+    src_wireless = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/wireless')
+    if src_wireless.is_dir():
+        wireless_dir.mkdir(parents=True, exist_ok=True)
+        for p in src_wireless.iterdir():
+            if p.is_file():
+                shutil.copyfile(p, wireless_dir / p.name)
     board_display_src = probe_dir / 'Opd2101LegacyDisplayProbe.cpp'
     dpu_scanout_src = probe_dir / 'J716fDpuScanout.cpp'
     board_keystore_src = probe_dir / 'Opd2101KeyStoreProbe.cpp'
@@ -632,6 +639,147 @@ def main() -> None:
     pcie_alioth_obj = OUT / 'Opd2101PcieAlioth.o'
     compile_c(pcie_alioth_src, pcie_alioth_obj, ['-I', str(probe_dir)])
 
+    # ---------- Wireless (QCA6390 BT + Wi-Fi base) — ported from j716f package/wireless ----------
+    wcn_uart_src = wireless_dir / 'Sm8250GeniUart.c'
+    wcn_mhi_src = wireless_dir / 'J716fMhiBoot.c'
+    wcn_qrtr_src = wireless_dir / 'J716fMhiQrtr.c'
+    wcn_bt_sk_src = wireless_dir / 'J716fBtTransport.c'
+    wcn_probe_src = wireless_dir / 'J716fWcnProbe.cpp'
+    wcn_uart_obj = OUT / 'Sm8250GeniUart.o'
+    wcn_mhi_obj = OUT / 'J716fMhiBoot.o'
+    wcn_qrtr_obj = OUT / 'J716fMhiQrtr.o'
+    wcn_bt_sk_obj = OUT / 'J716fBtTransport.o'
+    wcn_probe_obj = OUT / 'J716fWcnProbe.o'
+    wcn_fw_src = OUT / 'J716fWcnFirmware.c'
+    wcn_fw_obj = OUT / 'J716fWcnFirmware.o'
+    wcn_wifi_fw_asm = OUT / 'J716fWifiAmssFw.S'
+    wcn_wifi_fw_obj = OUT / 'J716fWifiAmssFw.o'
+
+    wcn_fw_dir = Path('/mnt/d/macos/porting/opd2101/cache/wcn-fw')
+    bt_tlv_bytes = 0
+    bt_nvm_bytes = 0
+    wifi_amss_bytes = 0
+    wifi_m3_bytes = 0
+    wifi_bdf_bytes = 0
+    wifi_amss_path: Path | None = None
+    wifi_m3_path: Path | None = None
+    wifi_bdf_path: Path | None = None
+    if wcn_fw_dir.is_dir():
+        tlv_path = wcn_fw_dir / 'htbtfw20.tlv'
+        nvm_path = wcn_fw_dir / 'htnv20.bin'
+        if tlv_path.is_file() and nvm_path.is_file():
+            tlv_blob = tlv_path.read_bytes()
+            nvm_blob = nvm_path.read_bytes()
+            require(64 <= len(tlv_blob) <= 0x80000 and tlv_blob[0] == 0x01,
+                    f'invalid QCA6390 BT TLV image {tlv_path} ({len(tlv_blob)} bytes)')
+            require(32 <= len(nvm_blob) <= 0x10000 and nvm_blob[0] == 0x02,
+                    f'invalid QCA6390 BT NVM image {nvm_path} ({len(nvm_blob)} bytes)')
+            bt_tlv_bytes = len(tlv_blob)
+            bt_nvm_bytes = len(nvm_blob)
+            wcn_fw_src.write_text(
+                f'/* OPD2101 local QCA6390 BT firmware (tlv {sha256_file(tlv_path)}, nvm {sha256_file(nvm_path)}) */\n'
+                '#include <stdint.h>\n'
+                'const uint8_t j716f_wcn_bt_tlv_fw[] __attribute__((aligned(16))) = {'
+                + ','.join(str(b) for b in tlv_blob) + '};\n'
+                f'const uint32_t j716f_wcn_bt_tlv_fw_size = {bt_tlv_bytes}u;\n'
+                'const uint8_t j716f_wcn_bt_nvm_fw[] __attribute__((aligned(16))) = {'
+                + ','.join(str(b) for b in nvm_blob) + '};\n'
+                f'const uint32_t j716f_wcn_bt_nvm_fw_size = {bt_nvm_bytes}u;\n',
+                encoding='utf-8')
+        for fname, min_sz, max_sz, need_elf in (
+            ('amss20.bin', 524288, 0x800000, True),
+            ('m3.bin', 4096, 0x100000, True),
+            ('bdwlan.elf', 4096, 0x40000, False),
+        ):
+            fp = wcn_fw_dir / fname
+            if fp.is_file():
+                fsz = fp.stat().st_size
+                require(min_sz <= fsz <= max_sz and (not need_elf or fp.read_bytes()[:4] == b'\x7fELF'),
+                        f'invalid QCA6390 Wi-Fi image {fp} ({fsz} bytes)')
+                if fname == 'amss20.bin':
+                    wifi_amss_bytes, wifi_amss_path = fsz, fp.resolve()
+                elif fname == 'm3.bin':
+                    wifi_m3_bytes, wifi_m3_path = fsz, fp.resolve()
+                else:
+                    wifi_bdf_bytes, wifi_bdf_path = fsz, fp.resolve()
+    if bt_tlv_bytes == 0:
+        wcn_fw_src.write_text(
+            '/* Public/CI build stub: no proprietary QCA6390 BT firmware linked. */\n'
+            '#include <stdint.h>\n'
+            'const uint8_t j716f_wcn_bt_tlv_fw[16] __attribute__((aligned(16))) = {0};\n'
+            'const uint32_t j716f_wcn_bt_tlv_fw_size = 0u;\n'
+            'const uint8_t j716f_wcn_bt_nvm_fw[16] __attribute__((aligned(16))) = {0};\n'
+            'const uint32_t j716f_wcn_bt_nvm_fw_size = 0u;\n',
+            encoding='utf-8')
+    asm_lines = [
+        '/* Local optional QCA6390 Wi-Fi amss20.bin / m3.bin / bdwlan.elf */',
+        '.section __DATA_CONST,__const',
+    ]
+    for sym, path, sz in (
+        ('_j716f_wcn_wifi_amss_fw', wifi_amss_path, wifi_amss_bytes),
+        ('_j716f_wcn_wifi_m3_fw', wifi_m3_path, wifi_m3_bytes),
+        ('_j716f_wcn_wifi_bdf_fw', wifi_bdf_path, wifi_bdf_bytes),
+    ):
+        asm_lines.extend([
+            f'.globl {sym}',
+            '.p2align 4',
+            f'{sym}:',
+            f'.incbin "{path}"' if path is not None else '.space 16',
+            f'.globl {sym}_size',
+            '.p2align 2',
+            f'{sym}_size:',
+            f'.long {sz}',
+        ])
+    wcn_wifi_fw_asm.write_text('\n'.join(asm_lines) + '\n', encoding='utf-8')
+
+    compile_c(wcn_uart_src, wcn_uart_obj, ['-I', str(wireless_dir)])
+    compile_c(wcn_mhi_src, wcn_mhi_obj, ['-I', str(wireless_dir)])
+    compile_c(wcn_qrtr_src, wcn_qrtr_obj, ['-I', str(wireless_dir)])
+    compile_c(wcn_fw_src, wcn_fw_obj, [])
+    run([clang, '-target', TRIPLE, '-c', str(wcn_wifi_fw_asm), '-o', str(wcn_wifi_fw_obj)])
+    bsd_record_path = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/kern_control.o.json'
+    require(bsd_record_path.is_file(), f'missing XNU BSD compile record: {bsd_record_path}')
+    bsd_record = json.loads(bsd_record_path.read_text(encoding='utf-8').strip().rstrip(','))
+    bsd_args = bsd_record['arguments']
+    bsd_flags = [
+        a for i, a in enumerate(bsd_args[1:])
+        if a not in ('-c', '-o', '-xc') and not a.endswith('kern_control.c')
+        and (i == 0 or bsd_args[i] not in ('-o', '-c'))
+    ]
+    # Keep compiler invocation identical to kern_control.o (with -I wireless_dir and -Wno-error)
+    bsd_cmd = [bsd_args[0], '-xc', str(wcn_bt_sk_src), '-o', str(wcn_bt_sk_obj), *bsd_flags, '-c', '-Wno-error', '-I', str(wireless_dir)]
+    run(bsd_cmd, cwd=Path(bsd_record['directory']))
+    compile_cxx(wcn_probe_src, wcn_probe_obj, ['-I', str(wireless_dir), '-I', str(usb_dir), '-I', str(input_dir)])
+    wcn_objs = [wcn_uart_obj, wcn_mhi_obj, wcn_qrtr_obj, wcn_bt_sk_obj, wcn_probe_obj, wcn_fw_obj, wcn_wifi_fw_obj]
+
+    # Optional full ath11k + mac80211/cfg80211 Wi-Fi stack (local cache/libJ716fAth11kWifi.a)
+    ath11k_archive = Path('/mnt/d/macos/porting/opd2101/cache/libJ716fAth11kWifi.a')
+    if ath11k_archive.is_file():
+        wcn_wifi_net_src = wireless_dir / 'J716fWifiNet.cpp'
+        wcn_wifi_stack_src = wireless_dir / 'J716fWifiStack.cpp'
+        wcn_wifi_net_obj = OUT / 'J716fWifiNet.o'
+        wcn_wifi_net_late = OUT / 'J716fWifiNet.late.o'
+        wcn_wifi_stack_obj = OUT / 'J716fWifiStack.o'
+        wifi_cxx_inc = [
+            '-I', str(wireless_dir),
+            '-I', str(usb_dir),
+            '-I', str(ROOT / '.cache/xnu-work/bsd'),
+            '-I', str(ROOT / '.cache/xnu-work/libkern'),
+            '-I', str(ROOT / '.cache/xnu-work/EXTERNAL_HEADERS'),
+        ]
+        compile_cxx(wcn_wifi_net_src, wcn_wifi_net_obj, wifi_cxx_inc)
+        make_late_macho(wcn_wifi_net_obj, wcn_wifi_net_late, '__GLOBAL__sub_I_J716fWifiNet.cpp')
+        compile_cxx(wcn_wifi_stack_src, wcn_wifi_stack_obj, wifi_cxx_inc)
+        ath11k_dir = OUT / 'ath11k-objs'
+        if ath11k_dir.exists():
+            shutil.rmtree(ath11k_dir)
+        ath11k_dir.mkdir(parents=True, exist_ok=True)
+        run([ar, 'x', str(ath11k_archive.resolve())], cwd=ath11k_dir)
+        ath11k_objs = sorted(ath11k_dir.glob('*.o'))
+        require(len(ath11k_objs) >= 90, f'unexpected ath11k object count: {len(ath11k_objs)}')
+        wcn_objs.extend([wcn_wifi_net_late, wcn_wifi_stack_obj, *ath11k_objs])
+        print(f'opd2101-display-keystore: linking ath11k stack ({len(ath11k_objs)} objects)')
+
     # ---------- GPU (Adreno 650) — ported from j716f package/gpu ----------
     def _find_upstream_dir(rel: str) -> Path:
         for base in (ROOT, *ROOT.parents[:5]):
@@ -746,10 +894,11 @@ def main() -> None:
         members.append(fw_obj)
     members.append(battery_late)
     members.extend(gpu_objs)
+    members.extend(wcn_objs)
     members.append(accel_late)
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src, *audio_stack_c_srcs, audio_stack_probe_src, audio_stack_service_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src, *audio_stack_c_srcs, audio_stack_probe_src, audio_stack_service_src, wcn_uart_src, wcn_mhi_src, wcn_qrtr_src, wcn_bt_sk_src, wcn_probe_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},

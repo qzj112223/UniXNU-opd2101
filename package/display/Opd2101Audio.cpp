@@ -196,17 +196,7 @@ bool ampWriteDspMem(uint8_t addr, uint16_t memAddr, uint32_t value, uint8_t dmem
     return ampRawWrite(addr, bytes, 4);
 }
 
-// vendor tfaRunColdboot(tfa, 1): keep writing CF_CONTROL = 0x8100 (IOMEM) = 1 until ACS is set.
-bool ampColdboot(uint8_t addr)
-{
-    for (int tries = 0; tries < 10; ++tries) {
-        uint16_t reg10 = 0;
-        if (!ampRead16(addr, 0x10, reg10)) return false;
-        if ((reg10 >> 9) & 1u) return true;          // ACS (0x1090) == 1
-        if (!ampWriteDspMem(addr, 0x8100, 1, 3)) return false;
-    }
-    return false;
-}
+// Unused coldboot helper removed: TFA9874 is is_probus_device=1 (no internal CoolFlux DSP).
 
 void resetPulse(unsigned idx)
 {
@@ -218,7 +208,7 @@ void resetPulse(unsigned idx)
     uint32_t cfg = m.read(0) & ~0x3ffu;
     cfg |= 1u << 9;
     m.write(0, cfg);
-    m.write(4, 1);           // assert (DT: active high)
+    m.write(4, 2);           // assert (SM8250 TLMM GPIO_IN_OUT bit1 = OUT HIGH, DT: active high)
     IOSleep(3);
     m.write(4, 0);           // release
     IOSleep(8);
@@ -371,11 +361,7 @@ void audioProbeAmps(bool doReset)
         const bool powerOk = unlockOk && ampWrite16(addr, 0x00, 0x0018);
         uint16_t pw0 = 0xffff, pw1 = 0xffff;
         if (powerOk) { ampRead16(addr, 0x00, pw0); ampRead16(addr, 0x01, pw1); }
-        // vendor tfa_dsp_patch(): dsp_system_stable (CLKS = 0x1170) then tfaRunColdboot(1) (ACS = 0x1090).
-        uint16_t clksReg = 0, acsReg = 0;
-        const bool clksOk = powerOk && ampRead16(addr, 0x11, clksReg) && ((clksReg >> 7) & 1u);
-        const bool coldOk = powerOk && ampColdboot(addr);
-        if (coldOk) ampRead16(addr, 0x10, acsReg);
+        // TFA9874 is is_probus_device=1 (no internal CoolFlux DSP): skip ampColdboot().
         const bool lockOk = ampWrite16(addr, 0x0F, 0x0000);
         store(gAmpSt0[i], st0);
         store(gAmpSt1[i], st1);
@@ -392,11 +378,9 @@ void audioProbeAmps(bool doReset)
         if (tableReadOk && t02 == 0x22c8 && t52 == 0x57dc && t83 == 0x0799) flags |= 128u; // readback matches
         if (bf && bfOk == bfCount) flags |= 256u;      // container dscBitfield list applied
         if (powerOk && pw0 != 0x0001) flags |= 512u;   // 0x00 readback no longer PWDN=1
-        if (clksOk) flags |= 1024u;                    // CLKS (0x11 bit7) == 1 (DSP clock stable)
-        if (coldOk && ((acsReg >> 9) & 1u)) flags |= 2048u; // ACS set by coldboot 0x8100
         store(gAmpInit[i], flags);
-        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x bf=%u/%u pw=%04x,%04x clks=%04x acs=%04x\n",
-              addr, flags, st0, st1, st2, rFB, t02, t52, t83, bfOk, bfCount, pw0, pw1, clksReg, acsReg);
+        IOLog("OPD2101 audio: amp 0x%02x init flags=0x%x st0=%04x st1=%04x st2=%04x fb=%04x t02=%04x t52=%04x t83=%04x bf=%u/%u pw=%04x,%04x\n",
+              addr, flags, st0, st1, st2, rFB, t02, t52, t83, bfOk, bfCount, pw0, pw1);
     }
     store(gStage, 3);
 }
@@ -434,24 +418,31 @@ extern "C" int opd2101_audio_amp_probe_now(void)
 }
 
 /* Live read-only TFA9874 status: 0x00 SYS_CONTROL0, 0x01 status, 0x04 PLL ref clock,
- * 0x10 flags (NOCLK sticky), 0x11 PLLS/CLKS, 0x20..22 TDM config (0x2040 = TDME "Enable interface"). */
+ * 0x10 flags (NOCLK/TDMERR sticky), 0x11 PLLS/CLKS/TDMLUT, 0x13 OPER/MUTE, 0x14 MANSTATE/EXTCLK,
+ * 0x20..23 TDM config (0x2040 = TDME "Enable interface"). */
 extern "C" int opd2101_tfa_status_now(void)
 {
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t addr = kAmpAddrs[i];
         uint16_t r00 = 0xffff, r01 = 0xffff, r04 = 0xffff, r10 = 0xffff, r11 = 0xffff;
-        uint16_t r20 = 0xffff, r21 = 0xffff, r22 = 0xffff;
+        uint16_t r13 = 0xffff, r14 = 0xffff;
+        uint16_t r20 = 0xffff, r21 = 0xffff, r22 = 0xffff, r23 = 0xffff;
         (void)ampRead16(addr, 0x00, r00);
         (void)ampRead16(addr, 0x01, r01);
         (void)ampRead16(addr, 0x04, r04);
         (void)ampRead16(addr, 0x10, r10);
         (void)ampRead16(addr, 0x11, r11);
+        (void)ampRead16(addr, 0x13, r13);
+        (void)ampRead16(addr, 0x14, r14);
         (void)ampRead16(addr, 0x20, r20);
         (void)ampRead16(addr, 0x21, r21);
         (void)ampRead16(addr, 0x22, r22);
-        IOLog("OPD2101 tfa[0x%02x]: r00=%04x r01=%04x r04=%04x r10=%04x r11=%04x r20=%04x r21=%04x r22=%04x tdme=%u clks=%u plls=%u\n",
-              addr, r00, r01, r04, r10, r11, r20, r21, r22,
-              (r20 >> 4) & 1u, (r11 >> 7) & 1u, (r11 >> 6) & 1u);
+        (void)ampRead16(addr, 0x23, r23);
+        IOLog("OPD2101 tfa[0x%02x]: r00=%04x r01=%04x r04=%04x r10=%04x r11=%04x r13=%04x r14=%04x r20=%04x r21=%04x r22=%04x r23=%04x tdme=%u clks=%u plls=%u oper=%u mute=%u manstate=%u tdmerr=%u tdmlut=%u\n",
+              addr, r00, r01, r04, r10, r11, r13, r14, r20, r21, r22, r23,
+              (r20 >> 4) & 1u, (r11 >> 7) & 1u, (r11 >> 6) & 1u,
+              (r13 >> 15) & 1u, (r13 >> 14) & 1u, (r14 >> 3) & 0xfu,
+              (r10 >> 6) & 1u, (r11 >> 8) & 1u);
     }
     return 0;
 }
@@ -638,38 +629,45 @@ extern "C" int opd2101_tfa_coldboot2_try(void)
     return 0;
 }
 
-/* Vendor state order: INIT_CF = SBSL/SWS 0, MANSCONF 1, PWDN 0, wait CLKS; then OPERATING = SWS 1.
- * Try that explicitly: clear SWS (reg 0x11 bit13), set MANSCONF, poll CLKS, then set SWS. */
+/* TFA9874 is is_probus_device=1 (no internal CoolFlux DSP).
+ * Mirror vendor tfa_dev_set_state(TFA_STATE_OPERATING) for probus:
+ *   1. Write 0x00 = 0x0018 (PWDN=0 | AMPE=1 | DCA=1).
+ *   2. Read 0x01, write 0x01 | 0x0004 (MANSCONF=1).
+ *   3. Poll 0x11 until CLKS (bit7) && PLLS (bit6) are both 1 (max 20 x 5 ms = 100 ms).
+ *   4. Read 0x10, 0x11, 0x13, 0x14 and log the operating state.
+ * (No writes to read-only 0x11 SWS or non-existent 0x00 bit5 SBSL.) */
 extern "C" int opd2101_tfa_operate_try(void)
 {
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t addr = kAmpAddrs[i];
-        uint16_t r11 = 0, r01 = 0;
-        if (!ampRead16(addr, 0x11, r11)) continue;
-        if (r11 & 0x2000u) {
-            (void)ampWrite16(addr, 0x11, static_cast<uint16_t>(r11 & ~0x2000u));   /* SWS = 0 */
+        uint16_t r01 = 0xffff;
+        if (!ampWrite16(addr, 0x00, 0x0018u)) {
+            IOLog("OPD2101 tfa[0x%02x]: operate FAIL (I2C write 0x00)\n", addr);
+            continue;
         }
-        (void)ampRead16(addr, 0x01, r01);
-        (void)ampWrite16(addr, 0x01, static_cast<uint16_t>(r01 | 0x0004u));         /* MANSCONF = 1 */
-        uint16_t r11c = 0;
-        for (unsigned k = 0; k < 20u; ++k) {
+        if (!ampRead16(addr, 0x01, r01)) {
+            IOLog("OPD2101 tfa[0x%02x]: operate FAIL (I2C read 0x01)\n", addr);
+            continue;
+        }
+        (void)ampWrite16(addr, 0x01, static_cast<uint16_t>(r01 | 0x0004u)); /* MANSCONF = 1 */
+        uint16_t r11 = 0xffff;
+        unsigned tries = 0;
+        for (; tries < 20u; ++tries) {
             IOSleep(5);
-            (void)ampRead16(addr, 0x11, r11c);
-            if (r11c & 0x0080u) break;                                              /* CLKS */
+            if (!ampRead16(addr, 0x11, r11)) break;
+            if ((r11 & 0x00C0u) == 0x00C0u) break; /* CLKS=1 && PLLS=1 */
         }
-        (void)ampWrite16(addr, 0x11, static_cast<uint16_t>(r11c | 0x2000u));        /* SWS = 1 */
-        /* Vendor OPERATING for non-probus (= TFA9874): SBSL "Coolflux configured" = 1.
-         * TFA2 family map: SBSL = 0x0050 -> reg 0x00 bit5 (0x0020); not named in the 9874 table. */
-        uint16_t r00s = 0;
-        if (ampRead16(addr, 0x00, r00s)) {
-            (void)ampWrite16(addr, 0x00, static_cast<uint16_t>(r00s | 0x0020u));
-        }
-        uint16_t r11d = 0, r00d = 0, r01d = 0;
-        (void)ampRead16(addr, 0x11, r11d);
+        uint16_t r00d = 0xffff, r01d = 0xffff, r10d = 0xffff, r13d = 0xffff, r14d = 0xffff;
         (void)ampRead16(addr, 0x00, r00d);
         (void)ampRead16(addr, 0x01, r01d);
-        IOLog("OPD2101 tfa[0x%02x]: operate initcf r11=%04x -> r00=%04x r01=%04x r11=%04x (clks=%u plls=%u sws=%u)\n",
-              addr, r11c, r00d, r01d, r11d, (r11d >> 7) & 1u, (r11d >> 6) & 1u, (r11d >> 13) & 1u);
+        (void)ampRead16(addr, 0x10, r10d);
+        (void)ampRead16(addr, 0x13, r13d);
+        (void)ampRead16(addr, 0x14, r14d);
+        IOLog("OPD2101 tfa[0x%02x]: operate tries=%u r00=%04x r01=%04x r10=%04x r11=%04x r13=%04x r14=%04x (clks=%u plls=%u oper=%u mute=%u manstate=%u extclk=%u)\n",
+              addr, tries, r00d, r01d, r10d, r11, r13d, r14d,
+              (r11 >> 7) & 1u, (r11 >> 6) & 1u,
+              (r13d >> 15) & 1u, (r13d >> 14) & 1u,
+              (r14d >> 3) & 0xfu, (r14d >> 2) & 1u);
     }
     return 0;
 }
@@ -702,23 +700,49 @@ extern "C" int opd2101_tfa_watch(unsigned ms)
     return 0;
 }
 
-/* The container puts 0x35/0x36/0x37 on TDM slots 2/3 (TDMSPKS=2 / TDMCSS=2 / TDMVSS=3) but
- * our 2-slot (64 BCK) frame only has slots 0/1. Point every amp at slot 0 (same as 0x34):
- *   reg 0x26 bits 0-3 TDMSPKS = 0, bits 12-15 TDMCSS = 0; reg 0x27 bits 0-3 TDMVSS = 1. */
+/* Configure all four TFA9874 amps for the live Q6AFE PRI_MI2S_RX 2-slot 64-BCK frame
+ * (32-bit stereo @ 48 kHz, BCLK = 3.072 MHz, SD1):
+ *   0x20: TDMNBCK (15:12) = 2 (64 BCK/FS), TDME (bit4) = 1
+ *   0x21: TDMNBSL (3:0)   = 1 (2 slots/frame), TDMSLLN (8:4) = 31 (32 bits/slot)
+ *   0x22: TDMSSIZE (6:2)  = 31 (32 bits/sample)
+ *   0x23: TDMSPKE (bit0)  = 1 (enable speaker ch0), TDMDCE (bit1) = 0 (disable dcdc ch1)
+ *   0x26: TDMSPKS (3:0)   = (i < 2) ? 0 : 1 (0x34/0x35 L, 0x36/0x37 R), TDMDCS (7:4) = 0, TDMCSS (15:12) = 0
+ *   0x27: TDMVSS (3:0)    = 1 */
 extern "C" int opd2101_tfa_slotfix_try(void)
 {
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t addr = kAmpAddrs[i];
-        uint16_t r26 = 0, r27 = 0;
-        if (!ampRead16(addr, 0x26, r26) || !ampRead16(addr, 0x27, r27)) continue;
-        const uint16_t n26 = static_cast<uint16_t>(r26 & ~0xF00Fu);
-        const uint16_t n27 = static_cast<uint16_t>((r27 & ~0x000Fu) | 1u);
+        uint16_t r20 = 0, r21 = 0, r22 = 0, r23 = 0, r26 = 0, r27 = 0;
+        if (!ampRead16(addr, 0x20, r20) || !ampRead16(addr, 0x21, r21) ||
+            !ampRead16(addr, 0x22, r22) || !ampRead16(addr, 0x23, r23) ||
+            !ampRead16(addr, 0x26, r26) || !ampRead16(addr, 0x27, r27)) {
+            IOLog("OPD2101 tfa[0x%02x]: tdm2slot FAIL (I2C read)\n", addr);
+            continue;
+        }
+        const uint16_t n20 = static_cast<uint16_t>((r20 & ~0xF000u) | (2u << 12) | 0x0010u);
+        const uint16_t n21 = static_cast<uint16_t>((r21 & ~0x01FFu) | (31u << 4) | 1u);
+        const uint16_t n22 = static_cast<uint16_t>((r22 & ~0x007Cu) | (31u << 2));
+        const uint16_t n23 = static_cast<uint16_t>((r23 & ~0x001Au) | 0x0001u);
+        const uint16_t slot = (i < 2u) ? 0u : 1u;
+        const uint16_t alt = (slot == 0u) ? 1u : 0u;
+        const uint16_t n26 = static_cast<uint16_t>((r26 & ~0xF0FFu) | slot | (alt << 4) | (alt << 12));
+        const uint16_t n27 = static_cast<uint16_t>((r27 & ~0x000Fu) | slot);
+        if (n20 != r20) (void)ampWrite16(addr, 0x20, n20);
+        if (n21 != r21) (void)ampWrite16(addr, 0x21, n21);
+        if (n22 != r22) (void)ampWrite16(addr, 0x22, n22);
+        if (n23 != r23) (void)ampWrite16(addr, 0x23, n23);
         if (n26 != r26) (void)ampWrite16(addr, 0x26, n26);
         if (n27 != r27) (void)ampWrite16(addr, 0x27, n27);
-        uint16_t b26 = 0, b27 = 0;
+        uint16_t b20 = 0xffff, b21 = 0xffff, b22 = 0xffff, b23 = 0xffff, b26 = 0xffff, b27 = 0xffff;
+        (void)ampRead16(addr, 0x20, b20);
+        (void)ampRead16(addr, 0x21, b21);
+        (void)ampRead16(addr, 0x22, b22);
+        (void)ampRead16(addr, 0x23, b23);
         (void)ampRead16(addr, 0x26, b26);
         (void)ampRead16(addr, 0x27, b27);
-        IOLog("OPD2101 tfa[0x%02x]: slotfix r26 %04x->%04x r27 %04x->%04x\n", addr, r26, b26, r27, b27);
+        IOLog("OPD2101 tfa[0x%02x]: tdm2slot r20=%04x r21=%04x r22=%04x r23=%04x r26=%04x r27=%04x (nbck=%u nbsl=%u spks=%u)\n",
+              addr, b20, b21, b22, b23, b26, b27,
+              (b20 >> 12) & 0xfu, b21 & 0xfu, b26 & 0xfu);
     }
     return 0;
 }

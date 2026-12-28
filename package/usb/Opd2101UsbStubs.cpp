@@ -66,6 +66,8 @@ __attribute__((weak)) void j716f_wifi_net_diag_full(char *, size_t) {}
 __attribute__((weak)) int j716f_wifi_stack_scan_now(void) { return -1; }
 __attribute__((weak)) void j716f_wifi_stack_snapshot(char *, size_t) {}
 __attribute__((weak)) int j716f_wifi_stack_start(void) { return -1; }
+__attribute__((weak)) void j716f_wifi_stack_start_async(void) {}
+__attribute__((weak)) void j716f_wifi_publish_early_dt(void) {}
 __attribute__((weak)) volatile uint64_t ml_outside_memory_pages = 0;
 __attribute__((weak)) volatile uint64_t ml_outside_memory_refused = 0;
 __attribute__((weak)) volatile uint32_t native_staged_union_stage = 0;

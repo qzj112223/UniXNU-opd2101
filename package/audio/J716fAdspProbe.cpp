@@ -1468,6 +1468,11 @@ extern "C" void j716f_adsp_snapshot(char *out, size_t cap);
 extern "C" int j716f_adsp_smmu_dump_now(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
+    /* OPD2101: check TFA9874 readiness BEFORE initAudioI2cLocked(), because
+     * initAudioI2cLocked() drives J716F_GPIO_CS35L41_RESET (GPIO 131) HIGH,
+     * which on OPD2101 holds tfa98xx@36 in active-high reset (causing NACK). */
+    if (opd2101_tfa_amps_ready()) return 0;
+
     int rc = initAudioI2cLocked();
     if (rc != 0) return rc;
 
@@ -2048,16 +2053,11 @@ int playTestToneLocked() {
     if (rc != 0) goto cleanup;
     afeStarted = true;
 
-    /* OPD2101 TFA9874: re-read the live clock/status now that PRI_MI2S BCLK is running.
-     * (v38: CLKS/PLLS still 0 immediately after DEVICE_START -> sample again after PLL settle time.) */
+    /* OPD2101 TFA9874: configure 2-slot 64-BCK TDM to match PRI_MI2S_RX 32-bit stereo,
+     * then transition through the probus OPERATING state machine (no coldboot/DSP). */
+    (void)opd2101_tfa_slotfix_try();
+    (void)opd2101_tfa_operate_try();
     (void)opd2101_tfa_status_now();
-    IOSleep(30);
-    (void)opd2101_tfa_status_now();
-    IOSleep(100);
-    (void)opd2101_tfa_status_now();
-    /* Experiment: if TDM interface is not enabled (TDME=0), set it and re-read CLKS. */
-    (void)opd2101_tfa_tdme_try();
-    (void)opd2101_tfa_mansconf_try();
 
     /* 2. Power up all present CS35L41 amplifiers now that PRI_MI2S BCLK is live */
     g.toneStage = 7;
@@ -2659,24 +2659,11 @@ int svcOpenOutputLocked() {
     if (rc != 0) goto fail;
     afeStarted = true;
 
-    /* OPD2101 TFA9874: now that the PRI_MI2S bit clock is live, set MANSCONF
-     * (0x0120 = reg 0x01 bit2). The container's 52 bitfields never set it, and
-     * without it the TFA PLL never locks (PLLS/CLKS=0, amp stays cold). */
-    (void)opd2101_tfa_slotfix_try();    /* put 0x35/37 on slot 0/1 like 0x34 (2-slot 64 BCK frame) */
+    /* OPD2101 TFA9874: now that PRI_MI2S bit clock is live, apply 2-slot 64-BCK TDM
+     * and enter probus OPERATING state (is_probus_device=1, no CoolFlux DSP coldboot). */
+    (void)opd2101_tfa_slotfix_try();
     (void)opd2101_tfa_operate_try();
-    opd2101_tfa_brief("svc", 0);
-    {
-        const int cbFailed = opd2101_tfa_coldboot_try();
-        IOLog("OPD2101 tfa coldboot rc=%d (amps failed of 4)\n", cbFailed);
-        if (cbFailed != 0) {
-            /* one-shot failure dump: ADSP state + SMMU (gfsr/fsr per bank) */
-            static char cbSnap[2048];
-            j716f_adsp_snapshot(cbSnap, sizeof(cbSnap));
-            IOLog("OPD2101 coldboot-fail ADSP snapshot:\n%s\n", cbSnap);
-            const int dumpRc = j716f_adsp_smmu_dump_now();
-            IOLog("OPD2101 coldboot-fail smmu dump rc=%d\n", dumpRc);
-        }
-    }
+    (void)opd2101_tfa_status_now();
     opd2101_tfa_watch(300u);
 
     /* 2. Power up all present CS35L41 amps */
