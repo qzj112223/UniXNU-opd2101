@@ -421,6 +421,22 @@ extern "C" int opd2101_audio_amp_probe_now(void)
     return 0;
 }
 
+/* Live read-only TFA9874 status: 0x00 (SYS_CONTROL0), 0x01 (status), 0x10 (DSP/clock ctrl), 0x11 (clock status). */
+extern "C" int opd2101_tfa_status_now(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r00 = 0xffff, r01 = 0xffff, r10 = 0xffff, r11 = 0xffff;
+        (void)ampRead16(addr, 0x00, r00);
+        (void)ampRead16(addr, 0x01, r01);
+        (void)ampRead16(addr, 0x10, r10);
+        (void)ampRead16(addr, 0x11, r11);
+        IOLog("OPD2101 tfa[0x%02x]: r00=%04x r01=%04x r10=%04x r11=%04x clks=%u acs=%u\n",
+              addr, r00, r01, r10, r11, (r11 >> 7) & 1u, (r10 >> 9) & 1u);
+    }
+    return 0;
+}
+
 extern "C" void opd2101_audio_amp_snapshot(char *out, size_t cap)
 {
     if (!out || !cap) return;

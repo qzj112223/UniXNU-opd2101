@@ -1450,6 +1450,7 @@ int csRunProgram(uint8_t addr, const J716fCsStep *steps, unsigned count,
 }
 
 extern "C" int opd2101_tfa_amps_ready(void);
+extern "C" int opd2101_tfa_status_now(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
@@ -2031,6 +2032,14 @@ int playTestToneLocked() {
     rc = aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u);
     if (rc != 0) goto cleanup;
     afeStarted = true;
+
+    /* OPD2101 TFA9874: re-read the live clock/status now that PRI_MI2S BCLK is running.
+     * (v38: CLKS/PLLS still 0 immediately after DEVICE_START -> sample again after PLL settle time.) */
+    (void)opd2101_tfa_status_now();
+    IOSleep(30);
+    (void)opd2101_tfa_status_now();
+    IOSleep(100);
+    (void)opd2101_tfa_status_now();
 
     /* 2. Power up all present CS35L41 amplifiers now that PRI_MI2S BCLK is live */
     g.toneStage = 7;
