@@ -20,6 +20,7 @@
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
 #include <kern/thread.h>
+#include <kern/clock.h>
 #include <libkern/c++/OSSharedPtr.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
@@ -63,7 +64,10 @@ constexpr unsigned kPinBase = 0xf908000; // gpio8 at +0, gpio9 at +0x1000 (north
 constexpr unsigned kSouthTlmmBase = 0xf500000;
 
 constexpr uint8_t kAmpAddrs[4] = {0x34, 0x35, 0x36, 0x37};
-constexpr unsigned kResetPins[4] = {24, 26, 61, 131}; // matches kAmpAddrs order
+/* From stock DT (dtb_36.dts 17374-17412): tfa98xx@34 -> gpio 0x18 = 24,
+ * @35 -> 0x1a = 26, @36 -> 0x83 = 131, @37 -> 0x3d = 61 (flags 0 = active high).
+ * v60 and earlier had 0x36/0x37 SWAPPED (61, 131) -- fixed here. */
+constexpr unsigned kResetPins[4] = {24, 26, 131, 61};
 constexpr uint8_t kRegRevision = 0x03;
 
 unsigned gStage, gAmpFound[4], gAmpRev[4], gAmpFirst[4], gAmpSecond[4];
@@ -76,6 +80,14 @@ uint32_t gAudioIoRead(void *ctx, uint32_t reg) { return ioRead(ctx, reg); }
 void store(unsigned &v, unsigned x) { __atomic_store_n(&v, x, __ATOMIC_RELAXED); }
 unsigned load(const unsigned &v) { return __atomic_load_n(&v, __ATOMIC_RELAXED); }
 void increment(unsigned &v) { __atomic_add_fetch(&v, 1, __ATOMIC_RELAXED); }
+
+/* ms since boot for the TFA diagnostic timestamps (same API as nowMs() in J716fAdspProbe.cpp). */
+uint64_t tfaNowMs()
+{
+    uint64_t ns = 0;
+    absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+    return ns / 1000000ULL;
+}
 
 inline bool clocksReady(uint32_t votes, uint32_t master, uint32_t slave, uint32_t engine)
 {
@@ -501,22 +513,35 @@ extern "C" int opd2101_tfa_mansconf_try(void)
  * Returns: number of amps that did NOT reach ACS (0 = all 4 ok). <0 = not called. */
 extern "C" int opd2101_tfa_coldboot_try(void)
 {
-    IOLog("OPD2101 tfaC: coldboot diag begin: 4 amps, precond CLKS=1; patch=dummy 41B payload=0 romcheck skipped (addr=0xFFFF val=0); kick=IOMEM 0x8100 <- 1\n");
+    IOLog("OPD2101 tfaC: coldboot diag begin t=%llums: 4 amps, precond CLKS=1; patch=dummy 41B payload=0 romcheck skipped (addr=0xFFFF val=0); kick=IOMEM 0x8100 <- 1\n",
+          tfaNowMs());
     int failed = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t addr = kAmpAddrs[i];
+        const uint64_t t0 = tfaNowMs();
         uint16_t r00 = 0xffff, r01 = 0xffff, r04 = 0xffff, r10 = 0xffff, r11 = 0xffff, r20 = 0xffff;
-        (void)ampRead16(addr, 0x00, r00);
+        uint16_t r15 = 0xffff, r16 = 0xffff, r17 = 0xffff;
+        const bool ok0 = ampRead16(addr, 0x00, r00);
         (void)ampRead16(addr, 0x01, r01);
         (void)ampRead16(addr, 0x04, r04);
         (void)ampRead16(addr, 0x10, r10);
         (void)ampRead16(addr, 0x11, r11);
         (void)ampRead16(addr, 0x20, r20);
-        IOLog("OPD2101 tfaC[0x%02x] P0 pre: r00=%04x r01=%04x r04=%04x r10=%04x r11=%04x r20=%04x clks=%u plls=%u acs=%u rstpin=%u\n",
-              addr, r00, r01, r04, r10, r11, r20,
-              (r11 >> 7) & 1u, (r11 >> 6) & 1u, (r10 >> 9) & 1u, kResetPins[i]);
+        (void)ampRead16(addr, 0x15, r15);
+        (void)ampRead16(addr, 0x16, r16);
+        (void)ampRead16(addr, 0x17, r17);
+        if (!ok0) {
+            IOLog("OPD2101 tfaC[0x%02x] t=%llums P0 FAIL: I2C NACK/timeout (r00 read failed) i2cAddr=0x%02x errs=%u rstpin=%u\n",
+                  addr, t0, gA.i2cAddr, load(gErrors), kResetPins[i]);
+            ++failed;
+            continue;
+        }
+        IOLog("OPD2101 tfaC[0x%02x] t=%llums P0 pre: r00=%04x r01=%04x r04=%04x r10=%04x r11=%04x r20=%04x bats=%04x temp=%04x vddp=%04x clks=%u plls=%u acs=%u rstpin=%u errs=%u\n",
+              addr, t0, r00, r01, r04, r10, r11, r20, r15, r16, r17,
+              (r11 >> 7) & 1u, (r11 >> 6) & 1u, (r10 >> 9) & 1u, kResetPins[i], load(gErrors));
         if (!((r11 >> 7) & 1u)) {
-            IOLog("OPD2101 tfaC[0x%02x] P0 FAIL: CLKS=0, precondition not met -> coldboot skipped\n", addr);
+            IOLog("OPD2101 tfaC[0x%02x] t=%llums P0 FAIL: CLKS=0, precondition not met -> coldboot skipped\n",
+                  addr, tfaNowMs());
             ++failed;
             continue;
         }
@@ -524,15 +549,16 @@ extern "C" int opd2101_tfa_coldboot_try(void)
         /* P1: DSP reset state */
         uint16_t ctrl0 = 0xffff;
         if (!ampRead16(addr, 0x90, ctrl0)) {
-            IOLog("OPD2101 tfaC[0x%02x] P1 FAIL: read CF_CONTROLS(0x90) failed\n", addr);
+            IOLog("OPD2101 tfaC[0x%02x] t=%llums P1 FAIL: read CF_CONTROLS(0x90) failed errs=%u\n",
+                  addr, tfaNowMs(), load(gErrors));
             ++failed;
             continue;
         }
         const bool rstWr = ampWrite16(addr, 0x90, static_cast<uint16_t>(ctrl0 | 1u));
         uint16_t ctrl1 = 0xffff;
         (void)ampRead16(addr, 0x90, ctrl1);
-        IOLog("OPD2101 tfaC[0x%02x] P1 rst: 0x90 before=%04x (RST=%u) writeRST1=%d after=%04x (RST=%u)\n",
-              addr, ctrl0, ctrl0 & 1u, rstWr ? 1 : 0, ctrl1, ctrl1 & 1u);
+        IOLog("OPD2101 tfaC[0x%02x] t=%llums P1 rst: 0x90 before=%04x (RST=%u) writeRST1=%d after=%04x (RST=%u)\n",
+              addr, tfaNowMs(), ctrl0, ctrl0 & 1u, rstWr ? 1 : 0, ctrl1, ctrl1 & 1u);
 
         /* P2 + P3: kick IOMEM 0x8100 = 1 (CF_CONTROLS.DMEM=3, MADD=0x8100, CF_MEM=000001) + poll ACS */
         unsigned tries = 0;
@@ -546,13 +572,20 @@ extern "C" int opd2101_tfa_coldboot_try(void)
             const bool w92 = ampRawWrite(addr, cmd, 4);
             const bool rd = ampRead16(addr, 0x10, r10b);
             if (tries == 0u) {
-                IOLog("OPD2101 tfaC[0x%02x] P2 kick: dmem=%04x w90=%d w91=%d w92=%d rd10=%d -> r10=%04x\n",
-                      addr, ctrlDmem, w90 ? 1 : 0, w91 ? 1 : 0, w92 ? 1 : 0, rd ? 1 : 0, r10b);
+                uint16_t rb90 = 0xffff, rb91 = 0xffff, rb92 = 0xffff, rb93 = 0xffff;
+                (void)ampRead16(addr, 0x90, rb90);
+                (void)ampRead16(addr, 0x91, rb91);
+                (void)ampRead16(addr, 0x92, rb92);
+                (void)ampRead16(addr, 0x93, rb93);
+                IOLog("OPD2101 tfaC[0x%02x] t=%llums P2 kick: dmem=%04x w90=%d w91=%d w92=%d rd10=%d -> r10=%04x | rb 90=%04x 91=%04x 92=%04x 93=%04x (cf_err=%u ackcmd=%u ackrst=%u)\n",
+                      addr, tfaNowMs(), ctrlDmem, w90 ? 1 : 0, w91 ? 1 : 0, w92 ? 1 : 0, rd ? 1 : 0, r10b,
+                      rb90, rb91, rb92, rb93, rb93 & 0xffu, (rb93 >> 8) & 1u, (rb93 >> 9) & 1u);
             }
             if (rd && ((r10b >> 9) & 1u)) { acs = true; ++tries; break; }
             IOSleep(2);
         }
-        IOLog("OPD2101 tfaC[0x%02x] P3 poll: tries=%u acs=%u r10=%04x\n", addr, tries, acs ? 1u : 0u, r10b);
+        IOLog("OPD2101 tfaC[0x%02x] t=%llums P3 poll: tries=%u acs=%u r10=%04x\n",
+              addr, tfaNowMs(), tries, acs ? 1u : 0u, r10b);
 
         /* P4: release reset and read the final state */
         (void)ampWrite16(addr, 0x90, static_cast<uint16_t>(ctrl1 & ~1u));
@@ -560,8 +593,8 @@ extern "C" int opd2101_tfa_coldboot_try(void)
         (void)ampRead16(addr, 0x90, ctrl2);
         (void)ampRead16(addr, 0x10, r10c);
         (void)ampRead16(addr, 0x11, r11b);
-        IOLog("OPD2101 tfaC[0x%02x] P4 final: 0x90=%04x r10=%04x r11=%04x clks=%u plls=%u acs=%u verdict=%s\n",
-              addr, ctrl2, r10c, r11b, (r11b >> 7) & 1u, (r11b >> 6) & 1u, (r10c >> 9) & 1u,
+        IOLog("OPD2101 tfaC[0x%02x] t=%llums P4 final: 0x90=%04x r10=%04x r11=%04x clks=%u plls=%u acs=%u verdict=%s\n",
+              addr, tfaNowMs(), ctrl2, r10c, r11b, (r11b >> 7) & 1u, (r11b >> 6) & 1u, (r10c >> 9) & 1u,
               acs ? "OK" : "FAIL");
         if (!acs) ++failed;
     }
@@ -645,23 +678,26 @@ extern "C" int opd2101_tfa_operate_try(void)
  * only the transitions, to see the exact order in which the chip drops out. */
 extern "C" int opd2101_tfa_watch(unsigned ms)
 {
-    for (unsigned i = 0; i < 4; ++i) {
-        const uint8_t addr = kAmpAddrs[i];
-        uint16_t prev = 0xffff;
-        unsigned changes = 0;
-        for (unsigned k = 0; k < ms / 5u; ++k) {
+    /* interleaved 5 ms sampling of all four amps (not one amp after the other) with ms timestamps */
+    uint16_t prev[4] = {0xffff, 0xffff, 0xffff, 0xffff};
+    unsigned changes[4] = {0, 0, 0, 0};
+    const uint64_t tStart = tfaNowMs();
+    for (unsigned k = 0; k < ms / 5u; ++k) {
+        for (unsigned i = 0; i < 4; ++i) {
+            if (changes[i] > 6u) continue;
             uint16_t r11 = 0;
-            if (!ampRead16(addr, 0x11, r11)) break;
+            if (!ampRead16(kAmpAddrs[i], 0x11, r11)) continue;
             if (k == 0) {
-                prev = r11;
-                IOLog("OPD2101 tfaW[0x%02x @0ms]: r11=%04x\n", addr, r11);
-            } else if (r11 != prev) {
-                IOLog("OPD2101 tfaW[0x%02x @%ums]: r11 %04x -> %04x\n", addr, k * 5u, prev, r11);
-                prev = r11;
-                if (++changes > 6u) break;
+                prev[i] = r11;
+                IOLog("OPD2101 tfaW[0x%02x t=%llums]: r11=%04x\n", kAmpAddrs[i], tfaNowMs(), r11);
+            } else if (r11 != prev[i]) {
+                IOLog("OPD2101 tfaW[0x%02x t=%llums +%llums]: r11 %04x -> %04x\n",
+                      kAmpAddrs[i], tfaNowMs(), tfaNowMs() - tStart, prev[i], r11);
+                prev[i] = r11;
+                ++changes[i];
             }
-            IOSleep(5);
         }
+        IOSleep(5);
     }
     return 0;
 }
