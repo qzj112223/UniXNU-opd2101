@@ -1451,6 +1451,8 @@ int csRunProgram(uint8_t addr, const J716fCsStep *steps, unsigned count,
 
 extern "C" int opd2101_tfa_amps_ready(void);
 extern "C" int opd2101_tfa_status_now(void);
+extern "C" int opd2101_tfa_tdme_try(void);
+extern "C" int opd2101_tfa_mansconf_try(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
@@ -2040,6 +2042,9 @@ int playTestToneLocked() {
     (void)opd2101_tfa_status_now();
     IOSleep(100);
     (void)opd2101_tfa_status_now();
+    /* Experiment: if TDM interface is not enabled (TDME=0), set it and re-read CLKS. */
+    (void)opd2101_tfa_tdme_try();
+    (void)opd2101_tfa_mansconf_try();
 
     /* 2. Power up all present CS35L41 amplifiers now that PRI_MI2S BCLK is live */
     g.toneStage = 7;

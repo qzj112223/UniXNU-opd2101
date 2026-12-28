@@ -421,18 +421,68 @@ extern "C" int opd2101_audio_amp_probe_now(void)
     return 0;
 }
 
-/* Live read-only TFA9874 status: 0x00 (SYS_CONTROL0), 0x01 (status), 0x10 (DSP/clock ctrl), 0x11 (clock status). */
+/* Live read-only TFA9874 status: 0x00 SYS_CONTROL0, 0x01 status, 0x04 PLL ref clock,
+ * 0x10 flags (NOCLK sticky), 0x11 PLLS/CLKS, 0x20..22 TDM config (0x2040 = TDME "Enable interface"). */
 extern "C" int opd2101_tfa_status_now(void)
 {
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t addr = kAmpAddrs[i];
-        uint16_t r00 = 0xffff, r01 = 0xffff, r10 = 0xffff, r11 = 0xffff;
+        uint16_t r00 = 0xffff, r01 = 0xffff, r04 = 0xffff, r10 = 0xffff, r11 = 0xffff;
+        uint16_t r20 = 0xffff, r21 = 0xffff, r22 = 0xffff;
         (void)ampRead16(addr, 0x00, r00);
         (void)ampRead16(addr, 0x01, r01);
+        (void)ampRead16(addr, 0x04, r04);
         (void)ampRead16(addr, 0x10, r10);
         (void)ampRead16(addr, 0x11, r11);
-        IOLog("OPD2101 tfa[0x%02x]: r00=%04x r01=%04x r10=%04x r11=%04x clks=%u acs=%u\n",
-              addr, r00, r01, r10, r11, (r11 >> 7) & 1u, (r10 >> 9) & 1u);
+        (void)ampRead16(addr, 0x20, r20);
+        (void)ampRead16(addr, 0x21, r21);
+        (void)ampRead16(addr, 0x22, r22);
+        IOLog("OPD2101 tfa[0x%02x]: r00=%04x r01=%04x r04=%04x r10=%04x r11=%04x r20=%04x r21=%04x r22=%04x tdme=%u clks=%u plls=%u\n",
+              addr, r00, r01, r04, r10, r11, r20, r21, r22,
+              (r20 >> 4) & 1u, (r11 >> 7) & 1u, (r11 >> 6) & 1u);
+    }
+    return 0;
+}
+
+/* Experiment: if TDME (reg 0x20 bit4, field 0x2040) is 0, set it and re-read the clock status. */
+extern "C" int opd2101_tfa_tdme_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r20 = 0xffff, r11 = 0xffff;
+        if (!ampRead16(addr, 0x20, r20)) continue;
+        if (r20 & 0x10u) {
+            IOLog("OPD2101 tfa[0x%02x]: TDME already 1 (r20=%04x)\n", addr, r20);
+            continue;
+        }
+        (void)ampWrite16(addr, 0x20, static_cast<uint16_t>(r20 | 0x10u));
+        uint16_t r20b = 0xffff;
+        (void)ampRead16(addr, 0x20, r20b);
+        (void)ampRead16(addr, 0x11, r11);
+        IOLog("OPD2101 tfa[0x%02x]: TDME 0->1 r20=%04x r11=%04x clks=%u plls=%u\n",
+              addr, r20b, r11, (r11 >> 7) & 1u, (r11 >> 6) & 1u);
+    }
+    return 0;
+}
+
+/* Experiment: vendor TFA_STATE_INIT_CF order - MANSCONF (0x0120, reg 0x01 bit2) = 1 with PWDN=0,
+ * then poll CLKS (0x1170, reg 0x11 bit7) for up to 100 ms. */
+extern "C" int opd2101_tfa_mansconf_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r01 = 0xffff, r11 = 0xffff;
+        if (!ampRead16(addr, 0x01, r01)) continue;
+        const bool wasSet = (r01 & 0x0004u) != 0u;
+        if (!wasSet) (void)ampWrite16(addr, 0x01, static_cast<uint16_t>(r01 | 0x0004u));
+        uint16_t r01b = 0xffff;
+        (void)ampRead16(addr, 0x01, r01b);
+        for (unsigned k = 0; k < 20u; ++k) {
+            IOSleep(5);
+            if (!ampRead16(addr, 0x11, r11) || (r11 & 0x0080u)) break;
+        }
+        IOLog("OPD2101 tfa[0x%02x]: MANSCONF was=%u r01 %04x -> %04x, r11=%04x clks=%u plls=%u\n",
+              addr, wasSet ? 1u : 0u, r01, r01b, r11, (r11 >> 7) & 1u, (r11 >> 6) & 1u);
     }
     return 0;
 }
