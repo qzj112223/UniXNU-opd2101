@@ -1461,6 +1461,8 @@ extern "C" int opd2101_tfa_operate_try(void);
 extern "C" int opd2101_tfa_bypocp_try(void);
 extern "C" int opd2101_tfa_watch(unsigned ms);
 extern "C" int opd2101_tfa_noboost_try(void);
+extern "C" int opd2101_tfa_tdmfix_try(void);
+extern "C" int opd2101_tfa_mon_tick(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
@@ -2657,9 +2659,9 @@ int svcOpenOutputLocked() {
     /* OPD2101 TFA9874: now that the PRI_MI2S bit clock is live, set MANSCONF
      * (0x0120 = reg 0x01 bit2). The container's 52 bitfields never set it, and
      * without it the TFA PLL never locks (PLLS/CLKS=0, amp stays cold). */
+    (void)opd2101_tfa_tdmfix_try();     /* vendor: TDMNBCK=2 for 32-bit PCM */
     (void)opd2101_tfa_operate_try();
     opd2101_tfa_brief("svc", 0);
-    (void)opd2101_tfa_noboost_try();
     opd2101_tfa_watch(300u);
 
     /* 2. Power up all present CS35L41 amps */
@@ -3079,6 +3081,19 @@ void audioServiceLoop(void *, wait_result_t) {
         if (g.capRunning) {
             J716fAsmReadDone rd = {};
             while (popReadDone(&rd)) svcHandleReadDone(rd);
+        }
+
+        /* OPD2101 TFA9874 monitor: log the first amp's 0x11 whenever it changes (every 100 ms). */
+        if (g.svcRunning) {
+            static unsigned monTick;
+            static int monPrev = -2;
+            if ((++monTick % 10u) == 0u) {
+                const int r = opd2101_tfa_mon_tick();
+                if (r != monPrev) {
+                    IOLog("OPD2101 tfaMon: r11 %04x -> %04x\n", monPrev & 0xffff, r & 0xffff);
+                    monPrev = r;
+                }
+            }
         }
 
         uint64_t deadline = 0;

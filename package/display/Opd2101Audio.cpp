@@ -601,6 +601,32 @@ extern "C" int opd2101_tfa_watch(unsigned ms)
     return 0;
 }
 
+/* One-shot monitor tick: return reg 0x11 of the first amp (0x34), or -1 on I2C error. */
+extern "C" int opd2101_tfa_mon_tick(void)
+{
+    uint16_t r11 = 0;
+    if (!ampRead16(kAmpAddrs[0], 0x11, r11)) return -1;
+    return static_cast<int>(r11);
+}
+
+/* Vendor kernel tfa_dev_start overrides TDMNBCK for 32-bit PCM: TDMNBCK=2, TDMSLLN=31, TDMSSIZE=31.
+ * The container left TDMNBCK=4; set it to 2 (field 0x20c3 -> reg 0x20 bits 12-15). */
+extern "C" int opd2101_tfa_tdmfix_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r20 = 0;
+        if (!ampRead16(addr, 0x20, r20)) continue;
+        const uint16_t nv = static_cast<uint16_t>((r20 & ~0xF000u) | (2u << 12));
+        if (nv != r20) (void)ampWrite16(addr, 0x20, nv);
+        uint16_t r20b = 0;
+        (void)ampRead16(addr, 0x20, r20b);
+        IOLog("OPD2101 tfa[0x%02x]: tdmfix r20 %04x -> %04x (TDMNBCK=%u)\n",
+              addr, r20, r20b, (unsigned)((r20b >> 12) & 0xFu));
+    }
+    return 0;
+}
+
 /* Experiment: run the amplifier without the DC-DC boost (DCA=0, AMPE=1) to see whether the
  * DCDC boost is what trips the chip ~50 ms after enable. */
 extern "C" int opd2101_tfa_noboost_try(void)
