@@ -487,26 +487,85 @@ extern "C" int opd2101_tfa_mansconf_try(void)
     return 0;
 }
 
-/* Vendor order: once PLLS/CLKS are up (after MANSCONF), trigger the DSP coldboot via ACS
- * (CF_CONTROLS 0x8100 = 1) and report what the amp says. */
+/* TFA9874 DSP coldboot diagnostic (one shot, bounded).
+ * Vendor sequence (tfa_dsp.c tfa_dsp_patch / tfaRunColdboot):
+ *   rom check (patch header [0]=0x74 matches lsb revid; address 0xFFFF/value 0 -> skipped)
+ *   -> tfa98xx_dsp_system_stable(): needs CLKS (0x1170 = reg 0x11 bit7) == 1
+ *   -> tfaRunColdboot(1): mem_write(IOMEM, 0x8100, 1) until ACS (STATUS_FLAGS0 0x10 bit9) == 1, max 10.
+ * Phases per amp (all logged, nothing discarded):
+ *   P0 pre   : r00 power(r00) / r01 MANSCONF / r04 PLL ref / r10 flags+ACS / r11 CLKS/PLLS / r20 TDM
+ *   P1 rst   : CF_CONTROLS 0x90 before, write RST=1, read back
+ *   P2 kick  : CF_CONTROLS.DMEM=3(IOMEM) -> MADD=0x8100 -> CF_MEM=00 00 01   (return codes logged)
+ *   P3 poll  : ACS up to 10 tries x 2 ms
+ *   P4 final : RST=0, read r10/r11, verdict OK / FAIL
+ * Returns: number of amps that did NOT reach ACS (0 = all 4 ok). <0 = not called. */
 extern "C" int opd2101_tfa_coldboot_try(void)
 {
+    IOLog("OPD2101 tfaC: coldboot diag begin: 4 amps, precond CLKS=1; patch=dummy 41B payload=0 romcheck skipped (addr=0xFFFF val=0); kick=IOMEM 0x8100 <- 1\n");
+    int failed = 0;
     for (unsigned i = 0; i < 4; ++i) {
         const uint8_t addr = kAmpAddrs[i];
-        uint16_t r11 = 0;
-        if (!ampRead16(addr, 0x11, r11)) continue;
+        uint16_t r00 = 0xffff, r01 = 0xffff, r04 = 0xffff, r10 = 0xffff, r11 = 0xffff, r20 = 0xffff;
+        (void)ampRead16(addr, 0x00, r00);
+        (void)ampRead16(addr, 0x01, r01);
+        (void)ampRead16(addr, 0x04, r04);
+        (void)ampRead16(addr, 0x10, r10);
+        (void)ampRead16(addr, 0x11, r11);
+        (void)ampRead16(addr, 0x20, r20);
+        IOLog("OPD2101 tfaC[0x%02x] P0 pre: r00=%04x r01=%04x r04=%04x r10=%04x r11=%04x r20=%04x clks=%u plls=%u acs=%u rstpin=%u\n",
+              addr, r00, r01, r04, r10, r11, r20,
+              (r11 >> 7) & 1u, (r11 >> 6) & 1u, (r10 >> 9) & 1u, kResetPins[i]);
         if (!((r11 >> 7) & 1u)) {
-            IOLog("OPD2101 tfa[0x%02x]: coldboot skipped (clks=0 r11=%04x)\n", addr, r11);
+            IOLog("OPD2101 tfaC[0x%02x] P0 FAIL: CLKS=0, precondition not met -> coldboot skipped\n", addr);
+            ++failed;
             continue;
         }
-        const bool ok = ampColdboot(addr);
-        uint16_t r10 = 0, r11b = 0;
-        (void)ampRead16(addr, 0x10, r10);
+
+        /* P1: DSP reset state */
+        uint16_t ctrl0 = 0xffff;
+        if (!ampRead16(addr, 0x90, ctrl0)) {
+            IOLog("OPD2101 tfaC[0x%02x] P1 FAIL: read CF_CONTROLS(0x90) failed\n", addr);
+            ++failed;
+            continue;
+        }
+        const bool rstWr = ampWrite16(addr, 0x90, static_cast<uint16_t>(ctrl0 | 1u));
+        uint16_t ctrl1 = 0xffff;
+        (void)ampRead16(addr, 0x90, ctrl1);
+        IOLog("OPD2101 tfaC[0x%02x] P1 rst: 0x90 before=%04x (RST=%u) writeRST1=%d after=%04x (RST=%u)\n",
+              addr, ctrl0, ctrl0 & 1u, rstWr ? 1 : 0, ctrl1, ctrl1 & 1u);
+
+        /* P2 + P3: kick IOMEM 0x8100 = 1 (CF_CONTROLS.DMEM=3, MADD=0x8100, CF_MEM=000001) + poll ACS */
+        unsigned tries = 0;
+        bool acs = false;
+        uint16_t r10b = 0xffff;
+        for (; tries < 10u; ++tries) {
+            const uint16_t ctrlDmem = static_cast<uint16_t>((ctrl1 & ~0x0006u) | (3u << 1));
+            const bool w90 = ampWrite16(addr, 0x90, ctrlDmem);
+            const bool w91 = ampWrite16(addr, 0x91, 0x8100u);
+            const uint8_t cmd[4] = {0x92u, 0x00u, 0x00u, 0x01u};
+            const bool w92 = ampRawWrite(addr, cmd, 4);
+            const bool rd = ampRead16(addr, 0x10, r10b);
+            if (tries == 0u) {
+                IOLog("OPD2101 tfaC[0x%02x] P2 kick: dmem=%04x w90=%d w91=%d w92=%d rd10=%d -> r10=%04x\n",
+                      addr, ctrlDmem, w90 ? 1 : 0, w91 ? 1 : 0, w92 ? 1 : 0, rd ? 1 : 0, r10b);
+            }
+            if (rd && ((r10b >> 9) & 1u)) { acs = true; ++tries; break; }
+            IOSleep(2);
+        }
+        IOLog("OPD2101 tfaC[0x%02x] P3 poll: tries=%u acs=%u r10=%04x\n", addr, tries, acs ? 1u : 0u, r10b);
+
+        /* P4: release reset and read the final state */
+        (void)ampWrite16(addr, 0x90, static_cast<uint16_t>(ctrl1 & ~1u));
+        uint16_t r10c = 0xffff, r11b = 0xffff, ctrl2 = 0xffff;
+        (void)ampRead16(addr, 0x90, ctrl2);
+        (void)ampRead16(addr, 0x10, r10c);
         (void)ampRead16(addr, 0x11, r11b);
-        IOLog("OPD2101 tfa[0x%02x]: coldboot ok=%u r10=%04x r11=%04x acs=%u\n",
-              addr, ok ? 1u : 0u, r10, r11b, (r10 >> 9) & 1u);
+        IOLog("OPD2101 tfaC[0x%02x] P4 final: 0x90=%04x r10=%04x r11=%04x clks=%u plls=%u acs=%u verdict=%s\n",
+              addr, ctrl2, r10c, r11b, (r11b >> 7) & 1u, (r11b >> 6) & 1u, (r10c >> 9) & 1u,
+              acs ? "OK" : "FAIL");
+        if (!acs) ++failed;
     }
-    return 0;
+    return failed;
 }
 
 /* Vendor order refined: tfa98xx_init puts the DSP in reset (CF_CONTROLS bit0 RST=1) and keeps it
@@ -597,6 +656,27 @@ extern "C" int opd2101_tfa_watch(unsigned ms)
             }
             IOSleep(5);
         }
+    }
+    return 0;
+}
+
+/* The container puts 0x35/0x36/0x37 on TDM slots 2/3 (TDMSPKS=2 / TDMCSS=2 / TDMVSS=3) but
+ * our 2-slot (64 BCK) frame only has slots 0/1. Point every amp at slot 0 (same as 0x34):
+ *   reg 0x26 bits 0-3 TDMSPKS = 0, bits 12-15 TDMCSS = 0; reg 0x27 bits 0-3 TDMVSS = 1. */
+extern "C" int opd2101_tfa_slotfix_try(void)
+{
+    for (unsigned i = 0; i < 4; ++i) {
+        const uint8_t addr = kAmpAddrs[i];
+        uint16_t r26 = 0, r27 = 0;
+        if (!ampRead16(addr, 0x26, r26) || !ampRead16(addr, 0x27, r27)) continue;
+        const uint16_t n26 = static_cast<uint16_t>(r26 & ~0xF00Fu);
+        const uint16_t n27 = static_cast<uint16_t>((r27 & ~0x000Fu) | 1u);
+        if (n26 != r26) (void)ampWrite16(addr, 0x26, n26);
+        if (n27 != r27) (void)ampWrite16(addr, 0x27, n27);
+        uint16_t b26 = 0, b27 = 0;
+        (void)ampRead16(addr, 0x26, b26);
+        (void)ampRead16(addr, 0x27, b27);
+        IOLog("OPD2101 tfa[0x%02x]: slotfix r26 %04x->%04x r27 %04x->%04x\n", addr, r26, b26, r27, b27);
     }
     return 0;
 }

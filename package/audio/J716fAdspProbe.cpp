@@ -1463,6 +1463,9 @@ extern "C" int opd2101_tfa_watch(unsigned ms);
 extern "C" int opd2101_tfa_noboost_try(void);
 extern "C" int opd2101_tfa_tdmfix_try(void);
 extern "C" int opd2101_tfa_mon_tick(void);
+extern "C" int opd2101_tfa_slotfix_try(void);
+extern "C" void j716f_adsp_snapshot(char *out, size_t cap);
+extern "C" int j716f_adsp_smmu_dump_now(void);
 
 int probeAmpsLocked(bool doInit, unsigned pcmGain = CS35L41_SAFE_PCM_GAIN) {
     int rc = initAudioI2cLocked();
@@ -2659,9 +2662,21 @@ int svcOpenOutputLocked() {
     /* OPD2101 TFA9874: now that the PRI_MI2S bit clock is live, set MANSCONF
      * (0x0120 = reg 0x01 bit2). The container's 52 bitfields never set it, and
      * without it the TFA PLL never locks (PLLS/CLKS=0, amp stays cold). */
-    (void)opd2101_tfa_tdmfix_try();     /* vendor: TDMNBCK=2 for 32-bit PCM */
+    (void)opd2101_tfa_slotfix_try();    /* put 0x35/37 on slot 0/1 like 0x34 (2-slot 64 BCK frame) */
     (void)opd2101_tfa_operate_try();
     opd2101_tfa_brief("svc", 0);
+    {
+        const int cbFailed = opd2101_tfa_coldboot_try();
+        IOLog("OPD2101 tfa coldboot rc=%d (amps failed of 4)\n", cbFailed);
+        if (cbFailed != 0) {
+            /* one-shot failure dump: ADSP state + SMMU (gfsr/fsr per bank) */
+            static char cbSnap[2048];
+            j716f_adsp_snapshot(cbSnap, sizeof(cbSnap));
+            IOLog("OPD2101 coldboot-fail ADSP snapshot:\n%s\n", cbSnap);
+            const int dumpRc = j716f_adsp_smmu_dump_now();
+            IOLog("OPD2101 coldboot-fail smmu dump rc=%d\n", dumpRc);
+        }
+    }
     opd2101_tfa_watch(300u);
 
     /* 2. Power up all present CS35L41 amps */
