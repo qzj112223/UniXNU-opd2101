@@ -34,6 +34,7 @@ procedure = [
 ]
 findings = [
   "Format 2 minimal board/config/DTS/record files are present and parseable as TOML; no unmeasured board value was copied from another device.",
+  "Registered AdrenoFirmware, AdrenoPM4 and ArmSmmu4K in the gpu area and switched .github/workflows/data-seed.yml to macos-15 (52 GiB option).",
   "The community SM8250 feed was fetched and checked to contain soc.toml, dts/sm8250.dtsi, configs/sm8250.config and the two SoC SMP patches at the pinned commit.",
   "Live FDT proved the physical bank layout (low 0x80000000+0x3bb00000, high 0xc0000000+0xc0000000 and 0x180000000+0x100000000 with a 69 MiB gap between low and high); dts/opd2101.dts now exports the contiguous 7 GiB high bank instead of a fictitious 8 GiB range starting at 0x80000000.",
   "Corrected [payload.adt].chip_id from 0x164 to the profile Apple identity 0x8011: UniXNU devicetree.py packs this value into /chosen/chip-id together with unique-chip-id; 0x164 is the Qualcomm kona msm-id only.",
