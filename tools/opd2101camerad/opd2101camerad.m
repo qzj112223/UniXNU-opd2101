@@ -200,6 +200,13 @@ static void convert(const uint8_t *raw, uint32_t stride, uint32_t sw, uint32_t s
     pthread_t _thread;
     CVPixelBufferPoolRef _pool;
     CMVideoFormatDescriptionRef _fd;
+    CMTime _frameDuration;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) _frameDuration = CMTimeMake(1, 15);
+    return self;
 }
 
 - (NSSet<CMIOExtensionProperty> *)availableProperties {
@@ -209,7 +216,9 @@ static void convert(const uint8_t *raw, uint32_t stride, uint32_t sw, uint32_t s
     CMIOExtensionStreamProperties *p = [CMIOExtensionStreamProperties streamPropertiesWithDictionary:@{}];
     if ([properties containsObject:CMIOExtensionPropertyStreamActiveFormatIndex]) p.activeFormatIndex = @(self.activeFormatIndex);
     if ([properties containsObject:CMIOExtensionPropertyStreamFrameDuration]) {
-        CMTime d = CMTimeMake(1, 15);
+        pthread_mutex_lock(&gLock);
+        CMTime d = CMTIME_IS_VALID(_frameDuration) ? _frameDuration : CMTimeMake(1, 15);
+        pthread_mutex_unlock(&gLock);
         p.frameDuration = CFBridgingRelease(CMTimeCopyAsDictionary(d, kCFAllocatorDefault));
     }
     return p;
@@ -217,9 +226,21 @@ static void convert(const uint8_t *raw, uint32_t stride, uint32_t sw, uint32_t s
 - (BOOL)setStreamProperties:(CMIOExtensionStreamProperties *)p error:(NSError **)error {
     if (p.activeFormatIndex && p.activeFormatIndex.unsignedIntegerValue < self.formats.count)
         self.activeFormatIndex = p.activeFormatIndex.unsignedIntegerValue;
+    CMTime cur;
+    pthread_mutex_lock(&gLock);
+    if (p.frameDuration) {
+        CMTime d = CMTimeMakeFromDictionary((__bridge CFDictionaryRef)p.frameDuration);
+        if (CMTIME_IS_VALID(d) && CMTIME_COMPARE_INLINE(d, >, kCMTimeZero)) _frameDuration = d;
+    }
+    cur = _frameDuration;
+    pthread_mutex_unlock(&gLock);
+    logf_("setStreamProperties: fmtIdx=%s frameDur=%lld/%d",
+          p.activeFormatIndex ? p.activeFormatIndex.stringValue.UTF8String : "nil",
+          (long long)cur.value, (int)cur.timescale);
     return YES;
 }
 - (BOOL)authorizedToStartStreamForClient:(CMIOExtensionClient *)client {
+    logf_("authorizedToStartStreamForClient: pid %d", client.pid);
     return YES;
 }
 
@@ -298,7 +319,10 @@ static void *captureThread(void *arg);
         convert(gFrames + k->buffer_offset[idx], stride, sw, sh, pb, &tone);
         k->reading = OPD2101_CAMERA_NONE;
         if (!_fd) CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, pb, &_fd);
-        CMSampleTimingInfo timing = {CMTimeMake(1, 13), CMClockMakeHostTimeFromSystemUnits(when), kCMTimeInvalid};
+        pthread_mutex_lock(&gLock);
+        CMTime dur = CMTIME_IS_VALID(_frameDuration) ? _frameDuration : CMTimeMake(1, 15);
+        pthread_mutex_unlock(&gLock);
+        CMSampleTimingInfo timing = {dur, CMClockMakeHostTimeFromSystemUnits(when), kCMTimeInvalid};
         CMSampleBufferRef sb = NULL;
         OSStatus st = CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, pb, true, NULL, NULL, _fd, &timing, &sb);
         CVPixelBufferRelease(pb);
@@ -417,6 +441,27 @@ static void writeBmpBGRA(CVPixelBufferRef pb, const char *path) {
 
 static const char *typeName(AVCaptureDevice *d) {return d.deviceType.UTF8String ?: "?";}
 
+static void logFormat(const char *tag, AVCaptureDeviceFormat *fmt) {
+    if (!fmt) { logf_("%s: (nil)", tag); return; }
+    CMFormatDescriptionRef fdesc = fmt.formatDescription;
+    CMVideoDimensions dim = fdesc ? CMVideoFormatDescriptionGetDimensions(fdesc) : (CMVideoDimensions){0, 0};
+    FourCharCode st = fdesc ? CMFormatDescriptionGetMediaSubType(fdesc) : 0;
+    char fcc[5];
+    for (int i = 0; i < 4; ++i) {
+        unsigned char c = (unsigned char)((st >> (24 - i * 8)) & 0xff);
+        fcc[i] = (c >= 32 && c < 127) ? (char)c : '?';
+    }
+    fcc[4] = '\0';
+    char rates[192] = {0};
+    size_t pos = 0;
+    for (AVFrameRateRange *r in fmt.videoSupportedFrameRateRanges) {
+        int n = snprintf(rates + pos, sizeof(rates) - pos, "%s%.1f-%.1f", pos ? "," : "", r.minFrameRate, r.maxFrameRate);
+        if (n <= 0 || (size_t)n >= sizeof(rates) - pos) break;
+        pos += (size_t)n;
+    }
+    logf_("%s: %dx%d '%s' fps=[%s]", tag, (int)dim.width, (int)dim.height, fcc, rates);
+}
+
 static void runProbe(NSString *ourName) {
     probeStage(1);
     // TCC first: mediaserverd asks tccd about this process (main7b log) and may hide devices from an unauthorized client.
@@ -480,25 +525,86 @@ static void runProbe(NSString *ourName) {
     probeStage(2 | ourType << 8);
     if (!mine) { probeStage(0x80); return; }
     probeStage(4);
+    NSArray<AVCaptureDeviceFormat *> *fmts = mine.formats;
+    logf_("probe: mine.formats count=%lu", (unsigned long)fmts.count);
+    for (NSUInteger i = 0; i < fmts.count; ++i) {
+        char tag[32];
+        snprintf(tag, sizeof(tag), "probe: fmt[%lu]", (unsigned long)i);
+        logFormat(tag, fmts[i]);
+    }
+    logFormat("probe: initial activeFormat", mine.activeFormat);
+    CMTime amin = mine.activeVideoMinFrameDuration, amax = mine.activeVideoMaxFrameDuration;
+    logf_("probe: initial activeFrameDur min=%lld/%d max=%lld/%d",
+          (long long)amin.value, (int)amin.timescale, (long long)amax.value, (int)amax.timescale);
     NSError *error = nil;
     AVCaptureDeviceInput *input = [AVCaptureDeviceInput deviceInputWithDevice:mine error:&error];
     if (!input) { logf_("probe: input error %s", error.description.UTF8String); fail(0x408, (int)error.code); probeStage(0x80); return; }
     probeStage(8);
     AVCaptureSession *session = [AVCaptureSession new];
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    id obsErr = [nc addObserverForName:AVCaptureSessionRuntimeErrorNotification object:session queue:nil
+                            usingBlock:^(NSNotification *n) {
+        NSError *err = n.userInfo[AVCaptureSessionErrorKey];
+        if (!err) { logf_("probe: runtime error notification (no error object)"); return; }
+        logf_("probe: runtime error domain=%s code=%ld (0x%x) desc=%s",
+              err.domain.UTF8String ?: "?", (long)err.code, (unsigned int)(int32_t)err.code,
+              err.localizedDescription.UTF8String ?: "?");
+        NSError *sub = err.userInfo[NSUnderlyingErrorKey];
+        if (sub) {
+            logf_("probe: underlying error domain=%s code=%ld (0x%x) desc=%s",
+                  sub.domain.UTF8String ?: "?", (long)sub.code, (unsigned int)(int32_t)sub.code,
+                  sub.localizedDescription.UTF8String ?: "?");
+        }
+        fail(0x410, (int)err.code);
+    }];
+    id obsInt = [nc addObserverForName:AVCaptureSessionWasInterruptedNotification object:session queue:nil
+                            usingBlock:^(NSNotification *n) {
+        NSNumber *reason = n.userInfo[AVCaptureSessionInterruptionReasonKey];
+        logf_("probe: session interrupted reason=%ld", reason ? (long)reason.integerValue : -1L);
+    }];
     AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
     output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
     Opd2101Probe *probe = [Opd2101Probe new];
     dispatch_queue_t q = dispatch_queue_create("opd2101camerad.probe.frames", DISPATCH_QUEUE_SERIAL);
     [output setSampleBufferDelegate:probe queue:q];
     [session beginConfiguration];
-    if ([session canAddInput:input]) [session addInput:input];
-    if ([session canAddOutput:output]) [session addOutput:output];
+    logf_("probe: initial sessionPreset=%s", session.sessionPreset.UTF8String ?: "?");
+    BOOL canIn = [session canAddInput:input];
+    if (canIn) [session addInput:input];
+    BOOL canOut = [session canAddOutput:output];
+    if (canOut) [session addOutput:output];
+    BOOL can640 = [session canSetSessionPreset:AVCaptureSessionPreset640x480];
+    if (can640) {
+        session.sessionPreset = AVCaptureSessionPreset640x480;
+    } else if ([session canSetSessionPreset:AVCaptureSessionPresetInputPriority]) {
+        session.sessionPreset = AVCaptureSessionPresetInputPriority;
+        NSError *cfgErr = nil;
+        if ([mine lockForConfiguration:&cfgErr]) {
+            if (fmts.count) mine.activeFormat = fmts.firstObject;
+            CMTime d15 = CMTimeMake(1, 15);
+            mine.activeVideoMinFrameDuration = d15;
+            mine.activeVideoMaxFrameDuration = d15;
+            [mine unlockForConfiguration];
+        } else {
+            logf_("probe: lockForConfiguration failed: %s", cfgErr.localizedDescription.UTF8String ?: "?");
+        }
+    }
+    logf_("probe: canAddInput=%d canAddOutput=%d inputs=%lu outputs=%lu can640=%d preset=%s",
+          canIn, canOut, (unsigned long)session.inputs.count, (unsigned long)session.outputs.count,
+          can640, session.sessionPreset.UTF8String ?: "?");
     [session commitConfiguration];
+    logFormat("probe: committed activeFormat", mine.activeFormat);
+    AVCaptureConnection *conn = [output connectionWithMediaType:AVMediaTypeVideo];
+    logf_("probe: video connection=%p enabled=%d active=%d", (__bridge void *)conn,
+          conn ? (int)conn.enabled : 0, conn ? (int)conn.active : 0);
     [session startRunning];
-    logf_("probe: session running %d", session.running);
+    logf_("probe: session running %d interrupted %d", session.running, session.interrupted);
     if (session.running) probeStage(0x10);
     sleep(6);
+    logf_("probe: after 6s running %d interrupted %d", session.running, session.interrupted);
     [session stopRunning];
+    [nc removeObserver:obsErr];
+    [nc removeObserver:obsInt];
     report(6, probe.frames);
     logf_("probe: %u frames in 6 s", probe.frames);
     probeStage(0x80);
