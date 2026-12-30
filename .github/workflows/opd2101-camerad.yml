@@ -1,0 +1,146 @@
+name: OPD2101 Camera Userland (CMIOExtension opd2101camerad)
+
+# Builds the arm64-apple-ios17.0 (non-PAC) CoreMediaIO camera extension daemons
+# (opd2101camerad + opd2101camerad-uvc) using Apple Xcode iphoneos SDK + macOS SDK
+# CoreMediaIO headers, 4 KiB-page ad-hoc signed.
+# Contains zero Apple IPSW content, zero OEM firmware, and zero secrets.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/opd2101-camerad.yml"
+      - "tools/opd2101camerad/**"
+      - "package/camera/Opd2101CameraAbi.h"
+      - "scripts/build-opd2101camerad.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opd2101-camerad-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-camerad:
+    runs-on: macos-26
+    timeout-minutes: 15
+    steps:
+      - name: Checkout UniXNU-opd2101
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build and 4K-sign arm64-apple-ios17.0 opd2101camerad binaries
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, plistlib, re, subprocess, tempfile
+          from pathlib import Path
+
+          root = Path.cwd()
+          out = root / "out/opd2101-camerad"
+          (out / "bin").mkdir(parents=True, exist_ok=True)
+
+          ios = subprocess.check_output(["xcrun", "--sdk", "iphoneos", "--show-sdk-path"], text=True).strip()
+          mac = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
+          target = "arm64-apple-ios17.0"
+
+          entitlements = out / "entitlements.plist"
+          entitlements.write_bytes(plistlib.dumps({
+              "com.apple.private.security.no-container": True,
+              "com.apple.security.iokit-user-client-class": ["Opd2101CameraUserClient", "IOSurfaceRootUserClient"],
+              "com.apple.private.cmio.extension.configuration": True,
+              "com.apple.private.tcc.manager.check-by-audit-token": ["kTCCServiceCamera"],
+              "com.apple.private.tcc.allow": ["kTCCServiceCamera"],
+              "com.apple.private.avfoundation.capture.allow": True,
+              "com.apple.private.avfoundation.capture.nonstandard-client.allow": True,
+              "com.apple.private.avfoundation.capture.nonstandard-client.allowed-media-types": ["vide"],
+              "com.apple.private.avfoundation.background-camera-access": True,
+          }))
+
+          def verify_and_sign(binary: Path, ident: str) -> str:
+              subprocess.run([
+                  "codesign", "--force", "--sign", "-", "--pagesize", "4096",
+                  "--identifier", ident, "--entitlements", str(entitlements), str(binary),
+              ], check=True)
+              subprocess.run(["codesign", "--verify", "--strict", str(binary)], check=True)
+              detail = subprocess.run(
+                  ["codesign", "--display", "--verbose=4", str(binary)],
+                  check=True, capture_output=True, text=True,
+              ).stderr
+              m = re.search(r"^CDHash=([0-9a-f]{40})$", detail, re.M)
+              assert m, f"No CDHash for {binary}:\n{detail}"
+              assert re.search(r"^Page size=4096$", detail, re.M), f"Expected 4096 page size for {binary}"
+              hdr = binary.read_bytes()[:16]
+              magic = int.from_bytes(hdr[0:4], "little")
+              cputype = int.from_bytes(hdr[4:8], "little")
+              subtype = int.from_bytes(hdr[8:12], "little") & 0xFFFFFF
+              assert (magic, cputype, subtype) == (0xFEEDFACF, 0x100000C, 0)
+              return m[1]
+
+          identities = [
+              ("org.unixnu.opd2101camerad", "opd2101camerad", "OPD2101 Front Camera"),
+              ("com.apple.cmio.uvcassistantextension", "opd2101camerad-uvc", "OPD2101 Front Camera (UVC id)"),
+          ]
+
+          trust = {"target": target, "profile": "ipados-17.7.11-21H461", "binaries": {}}
+          with tempfile.TemporaryDirectory() as tmp:
+              headers = Path(tmp) / "CoreMediaIO"
+              headers.mkdir()
+              for header in (Path(mac) / "System/Library/Frameworks/CoreMediaIO.framework/Headers").glob("*.h"):
+                  (headers / header.name).symlink_to(header)
+              for identity, name, device in identities:
+                  info = Path(tmp) / f"{name}.Info.plist"
+                  info.write_bytes(plistlib.dumps({
+                      "CFBundleIdentifier": identity,
+                      "CFBundleExecutable": name,
+                      "CFBundleName": device,
+                      "CFBundleInfoDictionaryVersion": "6.0",
+                      "CFBundlePackageType": "SYSX",
+                      "CFBundleShortVersionString": "1.0",
+                      "CFBundleVersion": "1",
+                      "CFBundleSupportedPlatforms": ["iPhoneOS"],
+                      "CMIOExtension": {"CMIOExtensionMachServiceName": identity},
+                      "NSCameraUseExternalDeviceType": True,
+                      "NSCameraUsageDescription": "Camera bring-up probe (lists cameras and captures a test frame).",
+                  }))
+                  binary = out / "bin" / name
+                  subprocess.run([
+                      "xcrun", "--sdk", "iphoneos", "clang",
+                      "-target", target, "-isysroot", ios,
+                      "-I", tmp, "-I", str(root / "package/camera"),
+                      "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror",
+                      "-Wno-unused-parameter", "-fstack-protector-strong",
+                      "-framework", "Foundation", "-framework", "CoreMedia",
+                      "-framework", "CoreVideo", "-framework", "IOKit",
+                      "-framework", "CoreMediaIO", "-framework", "AVFoundation",
+                      f"-Wl,-sectcreate,__TEXT,__info_plist,{info}",
+                      str(root / "tools/opd2101camerad/opd2101camerad.m"),
+                      "-o", str(binary),
+                  ], check=True)
+                  binary.chmod(0o755)
+                  cdhash = verify_and_sign(binary, identity)
+                  trust["binaries"][identity] = {
+                      "name": name,
+                      "cdhash": cdhash,
+                      "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+                      "bytes": binary.stat().st_size,
+                  }
+
+          (out / "trust-camerad.json").write_text(json.dumps(trust, indent=2) + "\n")
+          print("PASS:", json.dumps(trust, indent=2))
+          PY
+          ls -lh out/opd2101-camerad/bin/
+
+      - name: Upload OPD2101 camera userland artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2101-camerad-ios17
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            out/opd2101-camerad/bin/opd2101camerad
+            out/opd2101-camerad/bin/opd2101camerad-uvc
+            out/opd2101-camerad/entitlements.plist
+            out/opd2101-camerad/trust-camerad.json
