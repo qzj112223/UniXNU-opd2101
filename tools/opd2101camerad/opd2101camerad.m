@@ -562,6 +562,10 @@ static void runProbe(NSString *ourName) {
         NSNumber *reason = n.userInfo[AVCaptureSessionInterruptionReasonKey];
         logf_("probe: session interrupted reason=%ld", reason ? (long)reason.integerValue : -1L);
     }];
+    id obsIntEnd = [nc addObserverForName:AVCaptureSessionInterruptionEndedNotification object:session queue:nil
+                               usingBlock:^(NSNotification *n) {
+        logf_("probe: session interruption ended");
+    }];
     AVCaptureVideoDataOutput *output = [AVCaptureVideoDataOutput new];
     output.videoSettings = @{(id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)};
     Opd2101Probe *probe = [Opd2101Probe new];
@@ -573,6 +577,15 @@ static void runProbe(NSString *ourName) {
     if (canIn) [session addInput:input];
     BOOL canOut = [session canAddOutput:output];
     if (canOut) [session addOutput:output];
+    session.usesApplicationAudioSession = NO;
+    BOOL mtSup = NO, mtEn = NO;
+    if (@available(iOS 16.0, *)) {
+        mtSup = session.multitaskingCameraAccessSupported;
+        if (mtSup) session.multitaskingCameraAccessEnabled = YES;
+        mtEn = session.multitaskingCameraAccessEnabled;
+    }
+    logf_("probe: multitaskingCameraAccess supported=%d enabled=%d usesAppAudio=%d",
+          mtSup, mtEn, (int)session.usesApplicationAudioSession);
     BOOL can640 = [session canSetSessionPreset:AVCaptureSessionPreset640x480];
     if (can640) {
         session.sessionPreset = AVCaptureSessionPreset640x480;
@@ -605,6 +618,7 @@ static void runProbe(NSString *ourName) {
     [session stopRunning];
     [nc removeObserver:obsErr];
     [nc removeObserver:obsInt];
+    [nc removeObserver:obsIntEnd];
     report(6, probe.frames);
     logf_("probe: %u frames in 6 s", probe.frames);
     probeStage(0x80);
