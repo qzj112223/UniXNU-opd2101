@@ -24,6 +24,9 @@ LEGACY_VTABLE_LEN = 358
 EXPECTED_PURE_SLOTS = [211, 213, 245, 246, 306, 307, 337, 338, 345]
 HID_VTABLE_LEN = 207
 EXPECTED_HID_PURE_SLOTS = [180]
+XDCI_VTABLE_LEN = 267
+EXPECTED_XDCI_PURE_SLOTS = [179, 255, 256, 257, 258, 264, 265]
+XHCI_VTABLE_LEN = 299
 
 
 def require(cond: bool, why: str) -> None:
@@ -358,6 +361,199 @@ def strip_cmd_io(args: list[str]) -> list[str]:
     return out
 
 
+def audit_usb_xdci_kernelcache(kc_path: Path) -> tuple[int, list[int], dict[str, int]]:
+    """Verify exact 21H461 AppleUSBXDCI ABI (0x2440 bytes, 267 vtable slots, 7 pure slots)."""
+    blob = kc_path.read_bytes()
+    img = macho(blob)
+
+    def read_slid(va_slid: int, size: int) -> bytes:
+        at = backed_offset(img['segments'], va_slid + PRELINK_SLIDE, size, len(blob))
+        require(at is not None, f'unbacked AppleUSBXDCI kernelcache VA {va_slid:#x} (+slide)')
+        return blob[at : at + size]
+
+    xdci_vptr = 0xFFFFFFF005EF3710
+    xdci_vt_unslid = struct.unpack(f'<{XDCI_VTABLE_LEN}Q', read_slid(xdci_vptr, XDCI_VTABLE_LEN * 8))
+    require(
+        all(xdci_vt_unslid) and read_slid(xdci_vptr + XDCI_VTABLE_LEN * 8, 16) == bytes(16),
+        'unexpected AppleUSBXDCI vtable extent or boundary',
+    )
+    pure_target = xdci_vt_unslid[EXPECTED_XDCI_PURE_SLOTS[0]]
+    pure = [i for i, va in enumerate(xdci_vt_unslid) if va == pure_target]
+    require(pure == EXPECTED_XDCI_PURE_SLOTS, f'unexpected AppleUSBXDCI abstract slots: {pure}')
+    xdci_vt_slid = [va - PRELINK_SLIDE for va in xdci_vt_unslid]
+    c2_slid = 0xFFFFFFF0055420B4
+    c2_words = struct.unpack('<8I', read_slid(c2_slid, 32))
+    require(
+        c2_words[0] == 0xA9BF7BFD and c2_words[1] == 0x910003FD and c2_words[5] == 0xF9000008 and c2_words[7] == 0xD65F03C0,
+        'AppleUSBXDCI C2 constructor signature mismatch',
+    )
+    require(
+        xdci_vt_slid[0] == 0xFFFFFFF0055420D8
+        and xdci_vt_slid[14] == 0xFFFFFFF0055439AC
+        and xdci_vt_slid[86] == 0xFFFFFFF005542F30
+        and xdci_vt_slid[204] == 0xFFFFFFF00518285C
+        and xdci_vt_slid[205] == 0xFFFFFFF005181F14
+        and xdci_vt_slid[263] == 0xFFFFFFF00554DBD4,
+        'AppleUSBXDCI 21H461 vtable anchor mismatch',
+    )
+    require(
+        struct.unpack('<I', read_slid(0xFFFFFFF005542FEC, 4))[0] == 0xB9641268
+        and struct.unpack('<I', read_slid(0xFFFFFFF005543014, 4))[0] == 0xF9411A68
+        and struct.unpack('<I', read_slid(0xFFFFFFF00554301C, 4))[0] == 0xF9411E68,
+        'AppleUSBXDCI 21H461 member offset signature mismatch',
+    )
+    return xdci_vptr, xdci_vt_slid, {
+        '__ZN12AppleUSBXDCIC2EPK11OSMetaClass': c2_slid,
+        '__ZN12AppleUSBXDCID2Ev': xdci_vt_slid[0],
+        '__ZN12AppleUSBXDCI10gMetaClassE': 0xFFFFFFF006B29010,
+        '__ZTV12AppleUSBXDCI': xdci_vptr - 16,
+    }
+
+
+def write_usb_xdci_abi_header() -> Path:
+    lines = [
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent',
+        '// Generated from 21H461 AppleUSBXDCI vtable and AppleT8011USBXDCI audit.',
+        '#pragma once',
+        '#include <IOKit/IOService.h>',
+        'static constexpr unsigned kXdciRegMapOff = 0x230u;',
+        'static constexpr unsigned kXdciRegVaOff = 0x238u;',
+        'static constexpr unsigned kXdciParamsOff = 0x2410u;',
+        'class AppleUSBXDCI : public IOService {',
+        ' OSDeclareAbstractStructors(AppleUSBXDCI)',
+        ' unsigned char originalPrivate[0x2440 - sizeof(IOService)];',
+        'public:',
+        ' void free() override;',
+        ' bool init(OSDictionary *properties = nullptr) override;',
+        ' IOReturn setProperties(OSObject *) override;',
+        ' bool willTerminate(IOService *, IOOptionBits) override;',
+        ' bool start(IOService *) override;',
+        ' void stop(IOService *) override;',
+        ' IOWorkLoop *getWorkLoop() const override;',
+        ' IOReturn callPlatformFunction(const OSSymbol *, bool, void *, void *, void *, void *) override;',
+    ]
+    for i in range(168, XDCI_VTABLE_LEN):
+        if i == 179:
+            lines.append(' virtual bool isTransportActive() = 0;')
+        elif i == 204:
+            lines.append(' virtual IOReturn handleCableConnected();')
+        elif i == 205:
+            lines.append(' virtual IOReturn handleCableDisconnected();')
+        elif i == 255:
+            lines.append(' virtual bool isPowerActive() = 0;')
+        elif i == 256:
+            lines.append(' virtual IOReturn powerOn() = 0;')
+        elif i == 257:
+            lines.append(' virtual IOReturn powerOff() = 0;')
+        elif i == 258:
+            lines.append(' virtual void configureParameters() = 0;')
+        elif i == 263:
+            lines.append(' virtual IOReturn controllerReset();')
+        elif i == 264:
+            lines.append(' virtual void enablePeriodicMode() = 0;')
+        elif i == 265:
+            lines.append(' virtual void disablePeriodicMode() = 0;')
+        else:
+            lines.append(
+                f' virtual __attribute__((deprecated("Unqualified ABI: never call from source"))) void opaque{i}();'
+            )
+    lines.append('};')
+    lines.append('static_assert(sizeof(AppleUSBXDCI) == 0x2440, "Original AppleUSBXDCI instance size");')
+    header = OUT / 'OriginalUsbXdciABI.h'
+    header.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return header
+
+
+def audit_usb_xhci_kernelcache(kc_path: Path) -> tuple[int, list[int], dict[str, int]]:
+    """Verify exact 21H461 AppleUSBXHCI ABI (0xe48 bytes, 299 vtable slots, 0 pure slots)."""
+    blob = kc_path.read_bytes()
+    img = macho(blob)
+
+    def read_slid(va_slid: int, size: int) -> bytes:
+        at = backed_offset(img['segments'], va_slid + PRELINK_SLIDE, size, len(blob))
+        require(at is not None, f'unbacked AppleUSBXHCI kernelcache VA {va_slid:#x} (+slide)')
+        return blob[at : at + size]
+
+    xhci_vptr = 0xFFFFFFF005DD4D48
+    xhci_vt_unslid = struct.unpack(f'<{XHCI_VTABLE_LEN}Q', read_slid(xhci_vptr, XHCI_VTABLE_LEN * 8))
+    require(
+        all(xhci_vt_unslid) and read_slid(xhci_vptr + XHCI_VTABLE_LEN * 8, 24) == bytes(24),
+        'unexpected AppleUSBXHCI vtable extent or boundary',
+    )
+    xhci_vt_slid = [va - PRELINK_SLIDE for va in xhci_vt_unslid]
+    c2_slid = 0xFFFFFFF004EBDB40
+    c2_words = struct.unpack('<8I', read_slid(c2_slid, 32))
+    require(
+        c2_words[0] == 0xA9BF7BFD and c2_words[1] == 0x910003FD and c2_words[5] == 0xF9000008 and c2_words[7] == 0xD65F03C0,
+        'AppleUSBXHCI C2 constructor signature mismatch',
+    )
+    require(
+        xhci_vt_slid[0] == 0xFFFFFFF004EBDB84
+        and xhci_vt_slid[14] == 0xFFFFFFF004EC0808
+        and xhci_vt_slid[86] == 0xFFFFFFF004EBDC60
+        and xhci_vt_slid[188] == 0xFFFFFFF004E1D5AC
+        and xhci_vt_slid[291] == 0xFFFFFFF004ECF424
+        and xhci_vt_slid[293] == 0xFFFFFFF004ECF438,
+        'AppleUSBXHCI 21H461 vtable anchor mismatch',
+    )
+    return xhci_vptr, xhci_vt_slid, {
+        '__ZN12AppleUSBXHCIC2EPK11OSMetaClass': c2_slid,
+        '__ZN12AppleUSBXHCID2Ev': xhci_vt_slid[0],
+        '__ZN12AppleUSBXHCI10gMetaClassE': 0xFFFFFFF006AF5468,
+    }
+
+
+def write_usb_xhci_abi_header() -> Path:
+    lines = [
+        '// SPDX-License-Identifier: BSD-2-Clause-Patent',
+        '// Generated from 21H461 AppleUSBXHCI vtable audit.',
+        '#pragma once',
+        '#include <IOKit/IOService.h>',
+        'class AppleUSBXHCI : public IOService {',
+        ' OSDeclareAbstractStructors(AppleUSBXHCI)',
+        ' unsigned char originalPrivate[0xe48 - sizeof(IOService)];',
+        'public:',
+        ' void free() override;',
+        ' bool init(OSDictionary *properties = nullptr) override;',
+        ' IOReturn setProperties(OSObject *) override;',
+        ' bool didTerminate(IOService *, IOOptionBits, bool *) override;',
+        ' void systemWillShutdown(IOOptionBits) override;',
+        ' void registerService(IOOptionBits options = 0) override;',
+        ' bool start(IOService *) override;',
+        ' void stop(IOService *) override;',
+        ' bool open(IOService *, IOOptionBits = 0, void * = nullptr) override;',
+        ' void close(IOService *, IOOptionBits = 0) override;',
+        ' bool handleOpen(IOService *, IOOptionBits, void *) override;',
+        ' void handleClose(IOService *, IOOptionBits) override;',
+        ' bool handleIsOpen(const IOService *) const override;',
+        ' bool terminate(IOOptionBits options = 0) override;',
+        ' bool matchPropertyTable(OSDictionary *, SInt32 *) override;',
+        ' IOWorkLoop *getWorkLoop() const override;',
+        ' IOReturn message(UInt32, IOService *, void * = nullptr) override;',
+        ' IOReturn messageClients(UInt32, void * = nullptr, vm_size_t = 0) override;',
+        ' void PMstop() override;',
+        ' IOReturn setPowerState(unsigned long, IOService *) override;',
+        ' unsigned long maxCapabilityForDomainState(IOPMPowerFlags) override;',
+        ' IOReturn powerStateDidChangeTo(IOPMPowerFlags, unsigned long, IOService *) override;',
+    ]
+    for i in range(168, XHCI_VTABLE_LEN):
+        if i == 188:
+            lines.append(' virtual uint32_t desiredPower();')
+        elif i == 291:
+            lines.append(' virtual uint64_t read64(void *base, uint32_t offset);')
+        elif i == 293:
+            lines.append(' virtual void write64(void *base, uint32_t offset, uint64_t value);')
+        else:
+            lines.append(
+                f' virtual __attribute__((deprecated("Unqualified ABI: never call from source"))) void opaque{i}();'
+            )
+    lines.append('};')
+    lines.append('static_assert(sizeof(AppleUSBXHCI) == 0xe48, "Original AppleUSBXHCI instance size");')
+    header = OUT / 'OriginalUsbXhciABI.h'
+    header.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return header
+
+
 def main() -> None:
     require(ARCH == 'arm64' and IOS_VERSION.split('.')[0] == '17', f'Unsupported target {ARCH} {IOS_VERSION}')
     OUT.mkdir(parents=True, exist_ok=True)
@@ -372,6 +568,12 @@ def main() -> None:
     _hid_vptr, hid_vt_slid, hid_bindings = audit_hid_kernelcache(kc_path)
     write_hid_abi_header()
     bindings.update(hid_bindings)
+    _xdci_vptr, xdci_vt_slid, xdci_bindings = audit_usb_xdci_kernelcache(kc_path)
+    write_usb_xdci_abi_header()
+    bindings.update(xdci_bindings)
+    _xhci_vptr, xhci_vt_slid, xhci_bindings = audit_usb_xhci_kernelcache(kc_path)
+    write_usb_xhci_abi_header()
+    bindings.update(xhci_bindings)
 
     record_path = ROOT / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/iokit/DEVELOPMENT/IOPlatformExpert.cpo.json'
     require(record_path.is_file(), f'missing XNU compile record: {record_path}')
@@ -426,13 +628,25 @@ def main() -> None:
         for p in src_wireless.iterdir():
             if p.is_file():
                 shutil.copyfile(p, wireless_dir / p.name)
+    sensors_dir = ROOT / 'package/sensors'
+    src_sensors = Path('/mnt/d/macos/porting/opd2101/UniXNU-opd2101/package/sensors')
+    if src_sensors.is_dir():
+        sensors_dir.mkdir(parents=True, exist_ok=True)
+        for p in src_sensors.iterdir():
+            if p.is_file():
+                shutil.copyfile(p, sensors_dir / p.name)
     board_display_src = probe_dir / 'Opd2101LegacyDisplayProbe.cpp'
     dpu_scanout_src = probe_dir / 'J716fDpuScanout.cpp'
     board_keystore_src = probe_dir / 'Opd2101KeyStoreProbe.cpp'
     cpufreq_src = power_dir / 'J716fCpuFreq.cpp'
+    sleep_src = power_dir / 'J716fSleep.cpp'
+    power_ctl_src = power_dir / 'J716fPowerControl.c'
+    rtc_src = power_dir / 'J716fRtc.cpp'
     battery_src = power_dir / 'J716fBattery.cpp'
     rpmh_src = usb_dir / 'J716fQcomRpmh.c'
     usb_cdc_src = usb_dir / 'J716fUsbDebugCdc.cpp'
+    usb_dwc3_src = usb_dir / 'J716fQcomDwc3.cpp'
+    usb_probe_src = usb_dir / 'J716fUsbProbe.cpp'
     usb_stubs_src = usb_dir / 'Opd2101UsbStubs.cpp'
     hid_src = input_dir / 'NativeHidInput.cpp'
     hid_probe_src = input_dir / 'J716fHidInputProbe.cpp'
@@ -549,6 +763,51 @@ def main() -> None:
             bindings[name] = hid_vt_slid[i]
     make_late_macho(hid_obj, hid_late, '__GLOBAL__sub_I_NativeHidInput.cpp')
 
+    # 2c. Compile J716fQcomDwc3.cpp and extract inherited AppleUSBXDCI & AppleUSBXHCI vtable bindings
+    xdci_obj = OUT / 'J716fQcomDwc3.o'
+    xdci_late = OUT / 'J716fQcomDwc3.late.o'
+    compile_cxx(usb_dwc3_src, xdci_obj, ['-I', str(OUT), '-I', str(usb_dir), '-I', str(input_dir)])
+    xraw = xdci_obj.read_bytes()
+    ximg = macho(xraw)
+    xst = next(p for c, p, _ in ximg['commands'] if c == 2)
+    xsy, xcount, xstrings, _ = struct.unpack_from('<4I', xraw, xst + 8)
+    xsymbols: list[tuple[str, int, int]] = []
+    for i in range(xcount):
+        si, kind, _, _, val = struct.unpack_from('<IBBHQ', xraw, xsy + i * 16)
+        xsymbols.append((xraw[xstrings + si:xraw.index(b'\0', xstrings + si)].decode(), val, kind))
+    xvtable = next(val for name, val, _ in xsymbols if name == '__ZTV13J716fDwc3Xdci')
+    xrelocs: dict[int, str] = {}
+    for seg in ximg['segments']:
+        for sec in seg['sections']:
+            if sec['va'] <= xvtable < sec['va'] + sec['size']:
+                ro, rc = struct.unpack_from('<2I', xraw, sec['command_offset'] + 56)
+                for i in range(rc):
+                    offset, bits = struct.unpack_from('<2I', xraw, ro + i * 8)
+                    if (bits >> 27) & 1 and (bits >> 28) == 0 and ((bits >> 25) & 3) == 3:
+                        xrelocs[sec['va'] + offset] = xsymbols[bits & 0xFFFFFF][0]
+    xcompiled = [xrelocs.get(xvtable + 16 + i * 8) for i in range(XDCI_VTABLE_LEN)]
+    require(all(xcompiled), 'J716fDwc3Xdci vtable missing entries')
+    for i, name in enumerate(xcompiled):
+        if name and '12AppleUSBXDCI' in name and not name.startswith(('__ZN13J716fDwc3Xdci', '__ZNK13J716fDwc3Xdci')):
+            require(i not in EXPECTED_XDCI_PURE_SLOTS, f'unresolved XDCI abstract slot {i}: {name}')
+            bindings[name] = xdci_vt_slid[i]
+    xhci_vtable = next(val for name, val, _ in xsymbols if name == '__ZTV13J716fDwc3Xhci')
+    xhci_relocs: dict[int, str] = {}
+    for seg in ximg['segments']:
+        for sec in seg['sections']:
+            if sec['va'] <= xhci_vtable < sec['va'] + sec['size']:
+                ro, rc = struct.unpack_from('<2I', xraw, sec['command_offset'] + 56)
+                for i in range(rc):
+                    offset, bits = struct.unpack_from('<2I', xraw, ro + i * 8)
+                    if (bits >> 27) & 1 and (bits >> 28) == 0 and ((bits >> 25) & 3) == 3:
+                        xhci_relocs[sec['va'] + offset] = xsymbols[bits & 0xFFFFFF][0]
+    xhci_compiled = [xhci_relocs.get(xhci_vtable + 16 + i * 8) for i in range(XHCI_VTABLE_LEN)]
+    require(all(xhci_compiled), 'J716fDwc3Xhci vtable missing entries')
+    for i, name in enumerate(xhci_compiled):
+        if name and '12AppleUSBXHCI' in name and not name.startswith(('__ZN13J716fDwc3Xhci', '__ZNK13J716fDwc3Xhci')):
+            bindings[name] = xhci_vt_slid[i]
+    make_late_macho(xdci_obj, xdci_late, '__GLOBAL__sub_I_J716fQcomDwc3.cpp')
+
     bindings.update({
         '__ZN15IOAcceleratorESC2EPK11OSMetaClass': 0xFFFFFFF004BD3B20,
         '__ZN15IOAcceleratorESD2Ev': 0xFFFFFFF004BD3B64,
@@ -580,8 +839,12 @@ def main() -> None:
     dpu_scanout_obj = OUT / 'J716fDpuScanout.o'
     keystore_probe_obj = OUT / 'Opd2101KeyStoreProbe.o'
     cpufreq_obj = OUT / 'J716fCpuFreq.o'
+    sleep_obj = OUT / 'J716fSleep.o'
+    power_ctl_obj = OUT / 'J716fPowerControl.o'
+    rtc_obj = OUT / 'J716fRtc.o'
     rpmh_obj = OUT / 'J716fQcomRpmh.o'
     usb_cdc_obj = OUT / 'J716fUsbDebugCdc.o'
+    usb_probe_obj = OUT / 'J716fUsbProbe.o'
     usb_stubs_obj = OUT / 'Opd2101UsbStubs.o'
     hid_probe_obj = OUT / 'J716fHidInputProbe.o'
     touch_state_obj = OUT / 'J716fTouchState.o'
@@ -592,12 +855,16 @@ def main() -> None:
     compile_cxx(dpu_scanout_src, dpu_scanout_obj, ['-I', str(probe_dir)])
     compile_cxx(board_keystore_src, keystore_probe_obj, ['-I', str(OUT)])
     compile_cxx(cpufreq_src, cpufreq_obj, [])
+    compile_cxx(sleep_src, sleep_obj, ['-I', str(power_dir)])
+    compile_c(power_ctl_src, power_ctl_obj, ['-I', str(power_dir)])
+    compile_cxx(rtc_src, rtc_obj, ['-I', str(power_dir)])
     battery_obj = OUT / 'J716fBattery.o'
     battery_late = OUT / 'J716fBattery.late.o'
     compile_cxx(battery_src, battery_obj, ['-I', str(power_dir)])
     make_late_macho(battery_obj, battery_late, '__GLOBAL__sub_I_J716fBattery.cpp')
     compile_c(rpmh_src, rpmh_obj, ['-I', str(usb_dir)])
     compile_cxx(usb_cdc_src, usb_cdc_obj, ['-I', str(usb_dir)])
+    compile_cxx(usb_probe_src, usb_probe_obj, ['-I', str(OUT), '-I', str(usb_dir)])
     compile_cxx(usb_stubs_src, usb_stubs_obj, [])
     compile_cxx(hid_probe_src, hid_probe_obj, ['-I', str(OUT), '-I', str(input_dir)])
     compile_cxx(touch_state_src, touch_state_obj, ['-I', str(input_dir)])
@@ -617,8 +884,10 @@ def main() -> None:
     compile_cxx(touch_src, touch_obj, touch_fw_flags)
     compile_c(geni_spi_src, geni_spi_obj, ['-I', str(input_dir)])
     backlight_obj = OUT / 'Opd2101Backlight.o'
+    backlight_late = OUT / 'Opd2101Backlight.late.o'
     geni_i2c_obj = OUT / 'GeniI2c.o'
     compile_cxx(backlight_src, backlight_obj, ['-I', str(probe_dir)])
+    make_late_macho(backlight_obj, backlight_late, '__GLOBAL__sub_I_Opd2101Backlight.cpp')
     compile_c(geni_i2c_src, geni_i2c_obj, ['-I', str(probe_dir)])
     audio_obj = OUT / 'Opd2101Audio.o'
     compile_cxx(audio_src, audio_obj, ['-I', str(probe_dir)])
@@ -887,18 +1156,107 @@ def main() -> None:
                 ['-I', str(adreno740_dir), '-I', str(adreno_metal_dir), '-Wno-overloaded-virtual'])
     make_late_macho(accel_obj, accel_late, '__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp')
 
+    # ---------- Sensors (SLPI / SSC + HID orientation bridge) — ported from j716f package/sensors ----------
+    sensors_qrtr_src = sensors_dir / 'J716fQrtrCore.c'
+    sensors_ext4_src = sensors_dir / 'J716fExt4Ro.c'
+    sensors_frpc_src = sensors_dir / 'J716fFastRpcCore.c'
+    sensors_probe_src = sensors_dir / 'J716fSlpiProbe.cpp'
+    sensors_qrtr_obj = OUT / 'J716fQrtrCore.o'
+    sensors_ext4_obj = OUT / 'J716fExt4Ro.o'
+    sensors_frpc_obj = OUT / 'J716fFastRpcCore.o'
+    sensors_probe_obj = OUT / 'J716fSlpiProbe.o'
+    compile_c(sensors_qrtr_src, sensors_qrtr_obj, ['-I', str(sensors_dir)])
+    compile_c(sensors_ext4_src, sensors_ext4_obj, ['-I', str(sensors_dir)])
+    compile_c(sensors_frpc_src, sensors_frpc_obj, ['-I', str(sensors_dir)])
+    compile_cxx(sensors_probe_src, sensors_probe_obj, ['-I', str(sensors_dir), '-I', str(audio_dir), '-I', str(input_dir), '-I', str(audio_smmu_inc)])
+    emb_fs_src = OUT / 'Opd2101SlpiVendorFs.c'
+    emb_fs_obj = OUT / 'Opd2101SlpiVendorFs.o'
+    emb_root = Path('/mnt/d/macos/porting/opd2101/cache/slpi-vendor-sensors')
+    emb_lines = [
+        '/* Auto-generated OPD2101 read-only sensor configs for SLPI apps_std */',
+        '#include <stdint.h>',
+        'struct Opd2101EmbFile { const char *path; const uint8_t *data; uint32_t size; };',
+    ]
+    emb_entries: list[tuple[str, str, int]] = []
+    if emb_root.is_dir():
+        idx = 0
+        for fp in sorted(emb_root.rglob('*')):
+            if not fp.is_file():
+                continue
+            rel = '/' + fp.relative_to(emb_root).as_posix()
+            blob = fp.read_bytes()
+            sym = f'opd_slpi_emb_{idx}'
+            idx += 1
+            if blob:
+                emb_lines.append(f'static const uint8_t {sym}[] = {{{",".join(str(b) for b in blob)}}};')
+            else:
+                emb_lines.append(f'static const uint8_t {sym}[1] = {{0}};')
+            emb_entries.append((rel, sym, len(blob)))
+    emb_lines.append('const struct Opd2101EmbFile opd2101_slpi_emb_files[] = {')
+    for rel, sym, sz in emb_entries:
+        c_rel = rel.replace('\\', '\\\\').replace('"', '\\"')
+        emb_lines.append(f'    {{"{c_rel}", {sym}, {sz}u}},')
+    if not emb_entries:
+        emb_lines.append('    {0, 0, 0u},')
+    emb_lines.append('};')
+    emb_lines.append(f'const uint32_t opd2101_slpi_emb_file_count = {len(emb_entries)}u;')
+    emb_fs_src.write_text('\n'.join(emb_lines) + '\n', encoding='utf-8')
+    compile_c(emb_fs_src, emb_fs_obj, [])
+    sensors_objs = [sensors_qrtr_obj, sensors_ext4_obj, sensors_frpc_obj, sensors_probe_obj, emb_fs_obj]
+
+    video_dir = ROOT / 'package/video'
+    camera_dir = ROOT / 'package/camera'
+    venus_src = video_dir / 'Opd2101VenusProbe.cpp'
+    iris_media_src = video_dir / 'Opd2101IrisMedia.cpp'
+    iris_iova_src = video_dir / 'IrisIova.c'
+    iris_mmu_src = video_dir / 'IrisMmu.c'
+    vt_paravirt_src = video_dir / 'VtParavirt.cpp'
+    vt_host_src = video_dir / 'VtHost.cpp'
+    cam_src = camera_dir / 'Opd2101CamProbe.cpp'
+    cam_service_src = camera_dir / 'Opd2101CameraService.cpp'
+    venus_obj = OUT / 'Opd2101VenusProbe.o'
+    iris_media_obj = OUT / 'Opd2101IrisMedia.o'
+    iris_iova_obj = OUT / 'IrisIova.o'
+    iris_mmu_obj = OUT / 'IrisMmu.o'
+    vt_paravirt_obj = OUT / 'VtParavirt.o'
+    vt_paravirt_late = OUT / 'VtParavirt.late.o'
+    vt_host_obj = OUT / 'VtHost.o'
+    cam_obj = OUT / 'Opd2101CamProbe.o'
+    cam_service_obj = OUT / 'Opd2101CameraService.o'
+    cam_service_late = OUT / 'Opd2101CameraService.late.o'
+    thermal_src = ROOT / 'package/power/Opd2101Thermal.cpp'
+    als_hid_src = ROOT / 'package/sensors/Opd2101AlsHid.cpp'
+    thermal_obj = OUT / 'Opd2101Thermal.o'
+    als_hid_obj = OUT / 'Opd2101AlsHid.o'
+    vt_flags = ['-I', str(video_dir), '-I', str(audio_smmu_inc), '-DQCOM_IRIS_HEAP_TABLES']
+    compile_c(iris_iova_src, iris_iova_obj, ['-I', str(video_dir), '-I', str(audio_smmu_inc)])
+    compile_c(iris_mmu_src, iris_mmu_obj, ['-I', str(video_dir), '-I', str(audio_smmu_inc)])
+    compile_cxx(venus_src, venus_obj, ['-I', str(audio_dir), '-I', str(usb_dir), '-I', str(video_dir), '-I', str(audio_smmu_inc)])
+    compile_cxx(iris_media_src, iris_media_obj, vt_flags)
+    compile_cxx(vt_paravirt_src, vt_paravirt_obj, vt_flags)
+    make_late_macho(vt_paravirt_obj, vt_paravirt_late, '__GLOBAL__sub_I_VtParavirt.cpp')
+    compile_cxx(vt_host_src, vt_host_obj, vt_flags)
+    compile_cxx(cam_src, cam_obj, ['-I', str(usb_dir), '-I', str(ROOT / 'package/display'), '-I', str(camera_dir)])
+    compile_cxx(cam_service_src, cam_service_obj, ['-I', str(camera_dir)])
+    make_late_macho(cam_service_obj, cam_service_late, '__GLOBAL__sub_I_Opd2101CameraService.cpp')
+    compile_cxx(thermal_src, thermal_obj, [])
+    compile_cxx(als_hid_src, als_hid_obj, ['-I', str(ROOT / 'package/sensors')])
+    media_objs = [iris_iova_obj, iris_mmu_obj, venus_obj, iris_media_obj, vt_paravirt_late, vt_host_obj, cam_obj, cam_service_late, thermal_obj, als_hid_obj]
+
     archive = OUT / 'libNativeLegacyDisplay.late.a'
     archive.unlink(missing_ok=True)
-    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, rpmh_obj, usb_cdc_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj, backlight_obj, geni_i2c_obj, audio_obj, pcie_obj, pcie_alioth_obj, *audio_stack_c_objs, audio_stack_probe_obj, audio_stack_service_late, OUT / 'Opd2101AudioShim.o']
+    members = [bindings_obj, legacy_late, presenter_late, keystore_late, hid_late, xdci_late, display_probe_obj, dpu_scanout_obj, keystore_probe_obj, cpufreq_obj, sleep_obj, power_ctl_obj, rtc_obj, rpmh_obj, usb_cdc_obj, usb_probe_obj, usb_stubs_obj, hid_probe_obj, touch_state_obj, buttons_obj, touch_obj, geni_spi_obj, backlight_late, geni_i2c_obj, audio_obj, pcie_obj, pcie_alioth_obj, *audio_stack_c_objs, audio_stack_probe_obj, audio_stack_service_late, OUT / 'Opd2101AudioShim.o']
     if fw_obj is not None:
         members.append(fw_obj)
     members.append(battery_late)
     members.extend(gpu_objs)
     members.extend(wcn_objs)
+    members.extend(sensors_objs)
+    members.extend(media_objs)
     members.append(accel_late)
     run([ar, 'rcs', archive, *members])
 
-    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src, *audio_stack_c_srcs, audio_stack_probe_src, audio_stack_service_src, wcn_uart_src, wcn_mhi_src, wcn_qrtr_src, wcn_bt_sk_src, wcn_probe_src]
+    tracked = [legacy_src, presenter_src, keystore_src, board_display_src, dpu_scanout_src, board_keystore_src, cpufreq_src, sleep_src, rpmh_src, usb_cdc_src, usb_stubs_src, hid_src, hid_probe_src, touch_state_src, buttons_src, touch_src, geni_spi_src, battery_src, backlight_src, geni_i2c_src, audio_src, pcie_src, pcie_alioth_src, *audio_stack_c_srcs, audio_stack_probe_src, audio_stack_service_src, wcn_uart_src, wcn_mhi_src, wcn_qrtr_src, wcn_bt_sk_src, wcn_probe_src, sensors_qrtr_src, sensors_ext4_src, sensors_frpc_src, sensors_probe_src, venus_src, iris_media_src, vt_paravirt_src, vt_host_src, cam_src, cam_service_src, thermal_src, als_hid_src]
     report = {
         'archive_sha256': sha256_file(archive),
         'source_sha256': {os.path.relpath(p, ROOT): sha256_file(p) for p in tracked},

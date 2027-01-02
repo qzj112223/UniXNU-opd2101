@@ -204,6 +204,20 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
     # 3b. OPD2101: export a LUN-level 4K block reader for the audio stack's ADSP firmware
     #     loader (j716f_ufs_read_lun4 -> native_ufs_read_lun_lba).  hostRead4k already takes
     #     a lun argument; this only wraps the 32-block (kDataMax/4096) chunking.
+    #     Also wire J716fRtc persistence into SHNGDATA block 0 reserved tail (bytes 512..575).
+    rtc_decl = 'extern "C" void j716f_rtc_on_store_ready (void) __attribute__ ((weak_import));\n'
+    store_anchor = 'extern "C" unsigned native_ufs_store_mode (void)'
+    if store_anchor not in ufs_src:
+        raise SystemExit('native_ufs_store_mode anchor missing')
+    ufs_src = ufs_src.replace(store_anchor, rtc_decl + store_anchor, 1)
+    open_anchor = '  if (why) *why = reason;\n  return ok;\n}'
+    if open_anchor not in ufs_src:
+        raise SystemExit('native_ufs_store_open return anchor missing')
+    ufs_src = ufs_src.replace(
+        open_anchor,
+        '  if (ok && &j716f_rtc_on_store_ready) j716f_rtc_on_store_ready ();\n' + open_anchor,
+        1,
+    )
     ufs_src += '''
     // OPD2101: exported LUN-level 4K block reader (ADSP firmware loader).
     extern "C" int native_ufs_read_lun_lba (uint8_t lun, uint64_t lba, uint32_t blocks, void *dst)
@@ -218,6 +232,36 @@ OSDefineOperatorMethods(IOBlockStorageDevice)
         done += chunk;
       }
       return 0;
+    }
+
+    // OPD2101: strong RTC persistence backend using SHNGDATA block 0 reserved tail (bytes 512..575).
+    extern "C" int j716f_ufs_rtc_load (uint8_t out64[64])
+    {
+      if (!out64 || !gStoreRegionBlocks) return -19;
+      uint8_t *blk = static_cast<uint8_t *> (IOMallocData (4096));
+      if (!blk) return -12;
+      int rc = native_ufs_store_read (0, 1, blk) ? 0 : -5;
+      if (rc == 0) memcpy (out64, blk + 512, 64);
+      IOFreeData (blk, 4096);
+      return rc;
+    }
+
+    extern "C" int j716f_ufs_rtc_save (const uint8_t in64[64])
+    {
+      if (!in64 || storeMode () != 2 || !gStoreRegionBlocks) return -19;
+      uint8_t *blk = static_cast<uint8_t *> (IOMallocData (4096));
+      if (!blk) return -12;
+      int rc = native_ufs_store_read (0, 1, blk) ? 0 : -5;
+      if (rc == 0) {
+        if (memcmp (blk, "SHNGDATA", 8) != 0) {
+          rc = -2;
+        } else {
+          memcpy (blk + 512, in64, 64);
+          rc = native_ufs_store_write (0, 1, blk) ? 0 : -5;
+        }
+      }
+      IOFreeData (blk, 4096);
+      return rc;
     }
     '''
     ufs_cpp.write_text(ufs_src, encoding='utf-8')
@@ -285,7 +329,7 @@ extern "C" int opd2101_skip_setup_plist(unsigned index, const char **path, const
                 "<plist version=\\"1.0\\"><dict>";
             static const char *const kLiteJobs[] = {
                 "com.apple.watchdogd", "com.apple.cameracaptured", "com.apple.identityservicesd",
-                "com.apple.locationd", "com.apple.CommCenter", "com.apple.photoanalysisd",
+                "com.apple.CommCenter", "com.apple.photoanalysisd",
                 "com.apple.mediaanalysisd", "com.apple.mediastream.mstreamd", "com.apple.icloud.searchpartyd",
                 "com.apple.findmy.findmybeaconingd", "com.apple.familycircled", "com.apple.financed",
                 "com.apple.softwareupdateservicesd", "com.apple.ndoagent", "com.apple.biomesyncd",
@@ -294,7 +338,7 @@ extern "C" int opd2101_skip_setup_plist(unsigned index, const char **path, const
                 "com.apple.mobile.obliteration", "com.apple.coreduetd", "com.apple.PerfPowerServices",
                 "com.apple.PerfPowerServicesExtended", "com.apple.perfpowermetricd", "com.apple.siriinferenced",
                 "com.apple.siriknowledged", "com.apple.siriactionsd", "com.apple.duetexpertd",
-                "com.apple.modelcatalogd",
+                "com.apple.modelcatalogd", "com.apple.lskdd", "com.apple.destinationd",
             };
             unsigned pos = 0;
             auto append = [&](const char *s) { while (*s && pos + 1u < sizeof(policy)) policy[pos++] = *s++; };

@@ -25,6 +25,7 @@
 extern "C" void native_hid_input_observed(unsigned,int);
 extern "C" void native_hid_live_checkpoint(IOService *);
 extern "C" bool native_hid_input_requested(void);
+extern "C" uint64_t mach_absolute_time(void);
 extern "C" void native_touch_set_sink(void (*)(void *), void *) __attribute__((weak_import));
 // Optional hardware buttons fed by the board button driver: a mask of report 2 bits, sent on every change.
 extern "C" void native_buttons_set_sink(void (*)(void *, uint32_t), void *) __attribute__((weak_import));
@@ -42,19 +43,19 @@ extern "C" volatile uint32_t native_orient_hid_reports[4] = {}; // [0] driver bo
 extern "C" {
 extern volatile uint32_t native_touch_seq, native_touch_count, native_touch_hid_reports;
 extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
+extern void native_pen_set_sink(void (*)(void *), void *) __attribute__((weak_import));
+extern volatile uint32_t native_pen_seq, native_pen_hid_reports;
+extern volatile uint32_t native_pen_x, native_pen_y, native_pen_pressure, native_pen_flags;
+extern volatile int32_t native_pen_tilt_x, native_pen_tilt_y;
 }
-// Keyboard Application collection ensures the original generic keyboard
-// personality can match. Report 2 carries the Consumer buttons, bit 0 Menu (Home),
-// bit 1 Power, bit 2 Volume Increment, bit 3 Volume Decrement. Report 1 is an
-// ordinary boot keyboard report.
+// Consumer Control Application collection carries Report 2 buttons:
+// bit 0 Menu (Home), bit 1 Power, bit 2 Volume Increment, bit 3 Volume Decrement.
+// Do not advertise a Generic Desktop Keyboard (0x01/0x06), which makes iPadOS treat
+// the built-in HID device as an attached hardware keyboard and lock software keyboards
+// to intl@hw=Automatic.
 static const unsigned char descriptor[]={
-    0x05,0x01,0x09,0x06,0xa1,0x01,0x85,0x01,
-    0x05,0x07,0x19,0xe0,0x29,0xe7,0x15,0x00,0x25,0x01,
-    0x75,0x01,0x95,0x08,0x81,0x02,
-    0x75,0x08,0x95,0x01,0x81,0x03,
-    0x19,0x00,0x29,0x65,0x15,0x00,0x25,0x65,
-    0x75,0x08,0x95,0x06,0x81,0x00,
-    0x85,0x02,0x05,0x0c,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
+    0x05,0x0c,0x09,0x01,0xa1,0x01,
+    0x85,0x02,0x09,0x40,0x09,0x30,0x09,0xe9,0x09,0xea,0x15,0x00,0x25,0x01,
     0x75,0x01,0x95,0x04,0x81,0x02,
     0x75,0x04,0x95,0x01,0x81,0x03,0xc0
 };
@@ -88,10 +89,6 @@ static const unsigned char sensorDescriptor[]={
     0x85,0x04, 0x16,0x80,0xc1, 0x26,0x80,0x3e, 0x55,0x0d, 0x75,0x10, 0x95,0x03,
     0x0a,0x53,0x04, 0x0a,0x54,0x04, 0x0a,0x55,0x04, 0x81,0x02,
     0xc0,
-    0x06,0x0c,0xff, 0x85,0x05,
-    0x15,0x00, 0x25,0x01, 0x55,0x00, 0x75,0x01, 0x95,0x07,
-    0x19,0x64, 0x29,0x6a, 0x81,0x02,
-    0x95,0x01, 0x81,0x03,
     0xc0
 };
 // Gyroscope Application Collection:
@@ -104,8 +101,8 @@ static const unsigned char gyroDescriptor[]={
     0x85,0x08, 0x09,0x09, 0x15,0x00, 0x26,0xff,0x00, 0x75,0x08, 0x95,0x01, 0x81,0x02,
     0xc0,
     0x06,0x0c,0xff, 0x09,0x03, 0xa1,0x01,
-    0x05,0x20, 0x09,0x76, 0xa1,0x00,
-    0x85,0x06, 0x16,0x00,0x83, 0x26,0x00,0x7d, 0x55,0x0d, 0x75,0x10, 0x95,0x03,
+    0x05,0x20, 0x09,0x7a, 0xa1,0x00,
+    0x85,0x06, 0x16,0x00,0x80, 0x26,0xff,0x7f, 0x55,0x0d, 0x75,0x10, 0x95,0x03,
     0x0a,0x57,0x04, 0x0a,0x58,0x04, 0x0a,0x59,0x04, 0x81,0x02,
     0xc0,
     0xc0
@@ -116,12 +113,35 @@ static const unsigned char gyroDescriptor[]={
 //   Report 5: AppleVendorMotion 0xFF0C DeviceOrientation (7 one-hot bits 0x64..0x6A + 1 pad bit)
 //   -> IOHIDEventDriver dispatches kIOHIDEventTypeOrientation (type 10, field 0xA0004 = 0x64..0x6A).
 static const unsigned char orientDescriptor[]={
-    0x05,0x20, 0x09,0x8a, 0xa1,0x01,
-    0x06,0x0c,0xff, 0x85,0x05,
-    0x15,0x00, 0x25,0x01, 0x55,0x00, 0x75,0x01, 0x95,0x07,
-    0x19,0x64, 0x29,0x6a, 0x81,0x02,
-    0x95,0x01, 0x81,0x03,
-    0xc0
+    0x05,0x20,0x09,0x8a,0xa1,0x01,0x85,0x05,
+    0x06,0x0c,0xff,0x19,0x64,0x29,0x6a,0x15,0x00,0x25,0x01,0x75,0x01,0x95,0x07,0x81,0x02,
+    0x75,0x01,0x95,0x01,0x81,0x03,
+    0x06,0x00,0xff,0x09,0x23,0xa1,0x00,
+    0x06,0x15,0xff,0x09,0x02,0x15,0x00,0x26,0xff,0x00,0x75,0x40,0x95,0x01,0x81,0x02,
+    0xc0,0xc0
+};
+// Active Stylus / Pen Application Collection (0x0D/0x02 -> Stylus 0x0D/0x20):
+//   Report 9 (10 bytes incl. ID):
+//     [0]    Report ID (9)
+//     [1]    bits: Tip(0x42), Barrel(0x44), Secondary(0x45), Invert(0x3C), InRange(0x32), 3 pad
+//     [2..3] X (0..32767)
+//     [4..5] Y (0..32767)
+//     [6..7] Tip Pressure (0x0D/0x30, 0..4095)
+//     [8]    X Tilt (0x0D/0x3D, -90..90)
+//     [9]    Y Tilt (0x0D/0x3E, -90..90)
+static const unsigned char penDescriptor[]={
+    0x05,0x0d, 0x09,0x02, 0xa1,0x01,
+    0x09,0x20, 0xa1,0x00,
+    0x85,0x09,
+    0x09,0x42, 0x09,0x44, 0x09,0x45, 0x09,0x3c, 0x09,0x32,
+    0x15,0x00, 0x25,0x01, 0x75,0x01, 0x95,0x05, 0x81,0x02,
+    0x75,0x03, 0x95,0x01, 0x81,0x03,
+    0x05,0x01, 0x15,0x00, 0x26,0xff,0x7f, 0x75,0x10, 0x95,0x01,
+    0x09,0x30, 0x81,0x02,
+    0x09,0x31, 0x81,0x02,
+    0x05,0x0d, 0x09,0x30, 0x15,0x00, 0x26,0xff,0x0f, 0x75,0x10, 0x95,0x01, 0x81,0x02,
+    0x09,0x3d, 0x09,0x3e, 0x15,0xa6, 0x25,0x5a, 0x75,0x08, 0x95,0x02, 0x81,0x02,
+    0xc0, 0xc0
 };
 #define TOUCH_FINGERS 10
 // Edge contacts (int-163). A contact that starts within ~3 mm of a panel edge carries kIOHIDDigitizerEventFromEdgeTip (0x800) in its
@@ -197,56 +217,6 @@ static bool mark(void *child) {
     if(!touch && (mask&kMaskTouch))fromEdge[index]=false;   // the lift keeps the bit; the next contact with this index starts fresh
     return edged;
 }
-// Apple's CoreMotion CLOrientationNotifier on J120AP (21H461) extracts a monotonic uint64_t
-// timestamp from a kIOHIDEventTypeVendorDefined child event (UsagePage=0xFF15, Usage=2, 8 bytes)
-// attached to each kIOHIDEventTypeOrientation event; without it, timestamp reads as 0 and
-// CLOrientationNotifier::onOrientation drops every event as stale ("Skipping stale orientation @ 0").
-struct VendorTsEventData {
-    uint32_t size;
-    uint32_t type;
-    uint32_t options;
-    uint8_t  depth;
-    uint8_t  reserved[3];
-    uint16_t usagePage;
-    uint16_t usage;
-    uint32_t version;
-    uint32_t length;
-    uint32_t tsLo;
-    uint32_t tsHi;
-};
-static_assert(sizeof(VendorTsEventData)==36,"IOHIDVendorDefinedEventData 8-byte payload size");
-static VendorTsEventData orientTsRing[16];
-static uint32_t orientTsRingIdx=0;
-static uint64_t lastOrientTs=0;
-static void attachOrientTimestampChild(OSObject *event) {
-    if(!event)return;
-    OSArray *existing=*reinterpret_cast<OSArray **>(reinterpret_cast<uint8_t *>(event)+24);
-    if(existing)return;
-    OSObject *child=OSMetaClass::allocClassWithName("IOHIDEvent");
-    if(!child)return;
-    uint64_t ts=*reinterpret_cast<const uint64_t *>(reinterpret_cast<const uint8_t *>(event)+48);
-    if(ts<=lastOrientTs)ts=lastOrientTs+1;
-    lastOrientTs=ts;
-    VendorTsEventData *slot=&orientTsRing[(orientTsRingIdx++)&15u];
-    slot->size=sizeof(VendorTsEventData);
-    slot->type=1u; // kIOHIDEventTypeVendorDefined
-    slot->options=0u;
-    slot->depth=0u;
-    slot->reserved[0]=slot->reserved[1]=slot->reserved[2]=0u;
-    slot->usagePage=0xFF15u;
-    slot->usage=2u;
-    slot->version=0u;
-    slot->length=8u;
-    slot->tsLo=static_cast<uint32_t>(ts&0xFFFFFFFFULL);
-    slot->tsHi=static_cast<uint32_t>(ts>>32);
-    uint8_t *raw=reinterpret_cast<uint8_t *>(child);
-    *reinterpret_cast<void **>(raw+16)=slot;                 // _data
-    *reinterpret_cast<uint64_t *>(raw+40)=0xFFFFFFFFULL;     // _capacity sentinel: IOHIDEvent::free skips IOFree
-    *reinterpret_cast<uint64_t *>(raw+48)=ts;                // _timeStamp
-    *reinterpret_cast<uint64_t *>(raw+64)=(1ULL<<1);         // _typeMask (kIOHIDEventTypeVendorDefined)
-    call<void,void *>(event,kAppendChild,0,child);
-    child->release();
-}
 static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {
     if(event) {
         const uint32_t et=call<uint32_t,IOOptionBits>(event,kGetType,kDivGetType,0);
@@ -269,12 +239,6 @@ static void dispatch(IOService *self,OSObject *event,IOOptionBits options) {
             native_sensor_dispatch_stats[0]=native_sensor_dispatch_stats[0]+1;
             if(et==13u)native_sensor_dispatch_stats[1]=native_sensor_dispatch_stats[1]+1;
             else if(et==20u)native_sensor_dispatch_stats[2]=native_sensor_dispatch_stats[2]+1;
-            else if(et==10u) {
-                native_sensor_dispatch_stats[3]=native_sensor_dispatch_stats[3]+1;
-#if !__has_feature(ptrauth_calls)
-                attachOrientTimestampChild(event);
-#endif
-            }
         }
     }
 #if __has_feature(ptrauth_calls)
@@ -388,8 +352,9 @@ class NativeHidInput : public IOHIDDevice {
     // The digitizer is a separate service from the keyboard: backboardd matches digitizers by primary usage page/usage
     // (Digitizer/Touch Screen) and the Built-In flag, which a combined keyboard-first descriptor would not provide.
     bool touchOnly=false;
-    uint8_t sensorMode=0; // 0=main, 1=SLPI accel+orient, 2=SLPI gyro
+    uint8_t sensorMode=0; // 0=main, 1=SLPI accel+orient, 2=SLPI gyro, 3=SLPI orient, 4=Active Stylus
     uint8_t lastOrientMask=0;
+    uint32_t lastPenSeq=0;
     bool eventDriverFound=false;
     IOReturn submitReport(IOMemoryDescriptor *report) {
 #if defined(NATIVE_HID_SOURCE_API) && NATIVE_HID_SOURCE_API
@@ -499,10 +464,10 @@ class NativeHidInput : public IOHIDDevice {
     static IOReturn sensorAction(OSObject *owner,void *p0,void *p1,void *p2,void *p3) {
         NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);if(!self || self->sensorMode!=1)return kIOReturnSuccess;
         if(!self->hasEventDriverCached())return kIOReturnSuccess;
+        (void)p3;
         const int32_t ax=static_cast<int32_t>(intptr_t(p0));
         const int32_t ay=static_cast<int32_t>(intptr_t(p1));
         const int32_t az=static_cast<int32_t>(intptr_t(p2));
-        const uint32_t ocmd=static_cast<uint32_t>(uintptr_t(p3));
         if(ax!=0x7fffffff) {
             const int16_t x=static_cast<int16_t>(ax<-16000?-16000:(ax>16000?16000:ax));
             const int16_t y=static_cast<int16_t>(ay<-16000?-16000:(ay>16000?16000:ay));
@@ -518,26 +483,6 @@ class NativeHidInput : public IOHIDDevice {
             OSSafeReleaseNULL(buf);
             native_sensor_hid_reports[1]=native_sensor_hid_reports[1]+1;
             native_sensor_hid_reports[3]=static_cast<uint32_t>(rc);
-        }
-        const bool forceOrient=(ocmd&0x100u)!=0u;
-        const uint32_t oidx=ocmd&0xffu;
-        if(oidx<=6u) {
-            const uint8_t mask=static_cast<uint8_t>(1u<<oidx);
-            if(forceOrient && self->lastOrientMask==mask) {
-                unsigned char clr[2]={5,0};
-                IOBufferMemoryDescriptor *cb=IOBufferMemoryDescriptor::withBytes(clr,sizeof(clr),kIODirectionNone);
-                if(cb){(void)self->submitReport(cb);OSSafeReleaseNULL(cb);}
-                self->lastOrientMask=0;
-            }
-            if(forceOrient || mask!=self->lastOrientMask) {
-                unsigned char r5[2]={5,mask};
-                IOBufferMemoryDescriptor *ob=IOBufferMemoryDescriptor::withBytes(r5,sizeof(r5),kIODirectionNone);
-                IOReturn rc=ob?self->submitReport(ob):kIOReturnNoMemory;
-                OSSafeReleaseNULL(ob);
-                self->lastOrientMask=mask;
-                native_sensor_hid_reports[2]=native_sensor_hid_reports[2]+1;
-                native_sensor_hid_reports[3]=static_cast<uint32_t>(rc);
-            }
         }
         return kIOReturnSuccess;
     }
@@ -556,9 +501,10 @@ class NativeHidInput : public IOHIDDevice {
         const int32_t gx=static_cast<int32_t>(intptr_t(p0));
         const int32_t gy=static_cast<int32_t>(intptr_t(p1));
         const int32_t gz=static_cast<int32_t>(intptr_t(p2));
-        const int16_t x=static_cast<int16_t>(gx<-32000?-32000:(gx>32000?32000:gx));
-        const int16_t y=static_cast<int16_t>(gy<-32000?-32000:(gy>32000?32000:gy));
-        const int16_t z=static_cast<int16_t>(gz<-32000?-32000:(gz>32000?32000:gz));
+        const int64_t rx=(int64_t)gx*1000LL/57296LL, ry=(int64_t)gy*1000LL/57296LL, rz=(int64_t)gz*1000LL/57296LL;
+        const int16_t x=static_cast<int16_t>(rx<-32767?-32767:(rx>32767?32767:rx));
+        const int16_t y=static_cast<int16_t>(ry<-32767?-32767:(ry>32767?32767:ry));
+        const int16_t z=static_cast<int16_t>(rz<-32767?-32767:(rz>32767?32767:rz));
         unsigned char r6[7]={
             6,
             static_cast<unsigned char>(x&0xff),static_cast<unsigned char>((x>>8)&0xff),
@@ -588,13 +534,17 @@ class NativeHidInput : public IOHIDDevice {
         if(oidx<=6u) {
             const uint8_t mask=static_cast<uint8_t>(1u<<oidx);
             if(forceOrient && self->lastOrientMask==mask) {
-                unsigned char clr[2]={5,0};
+                unsigned char clr[10]={5,0};
+                const uint64_t cts=mach_absolute_time();
+                for(unsigned i=0;i<8;++i)clr[2+i]=static_cast<unsigned char>((cts>>(8u*i))&0xffu);
                 IOBufferMemoryDescriptor *cb=IOBufferMemoryDescriptor::withBytes(clr,sizeof(clr),kIODirectionNone);
                 if(cb){(void)self->submitReport(cb);OSSafeReleaseNULL(cb);}
                 self->lastOrientMask=0;
             }
             if(forceOrient || mask!=self->lastOrientMask) {
-                unsigned char r5[2]={5,mask};
+                unsigned char r5[10]={5,mask};
+                const uint64_t ts=mach_absolute_time();
+                for(unsigned i=0;i<8;++i)r5[2+i]=static_cast<unsigned char>((ts>>(8u*i))&0xffu);
                 IOBufferMemoryDescriptor *ob=IOBufferMemoryDescriptor::withBytes(r5,sizeof(r5),kIODirectionNone);
                 IOReturn rc=ob?self->submitReport(ob):kIOReturnNoMemory;
                 OSSafeReleaseNULL(ob);
@@ -606,6 +556,37 @@ class NativeHidInput : public IOHIDDevice {
         }
         return kIOReturnSuccess;
     }
+    static void penNotify(void *context) {
+        NativeHidInput *self=static_cast<NativeHidInput *>(context);
+        if(self && self->inputLoop)self->inputLoop->runAction(&NativeHidInput::penAction,self);
+    }
+    static IOReturn penAction(OSObject *owner,void *,void *,void *,void *) {
+        NativeHidInput *self=OSDynamicCast(NativeHidInput,owner);
+        if(!self || self->sensorMode!=4 || !self->hasEventDriverCached())return kIOReturnSuccess;
+        uint32_t before=native_pen_seq;
+        if((before&1) || before==self->lastPenSeq)return kIOReturnSuccess;
+        __asm__ volatile("dmb ish":::"memory");
+        uint32_t x=native_pen_x, y=native_pen_y, p=native_pen_pressure, fl=native_pen_flags;
+        int32_t tx=native_pen_tilt_x, ty=native_pen_tilt_y;
+        __asm__ volatile("dmb ish":::"memory");
+        if(native_pen_seq!=before)return kIOReturnSuccess;
+        self->lastPenSeq=before;
+        unsigned char r9[10]={
+            9,
+            static_cast<unsigned char>(fl&0x1fu),
+            static_cast<unsigned char>(x&0xffu), static_cast<unsigned char>((x>>8)&0xffu),
+            static_cast<unsigned char>(y&0xffu), static_cast<unsigned char>((y>>8)&0xffu),
+            static_cast<unsigned char>(p&0xffu), static_cast<unsigned char>((p>>8)&0xffu),
+            static_cast<unsigned char>(static_cast<int8_t>(tx)),
+            static_cast<unsigned char>(static_cast<int8_t>(ty))
+        };
+        IOBufferMemoryDescriptor *buf=IOBufferMemoryDescriptor::withBytes(r9,sizeof(r9),kIODirectionNone);
+        IOReturn rc=buf?self->submitReport(buf):kIOReturnNoMemory;
+        OSSafeReleaseNULL(buf);
+        (void)rc;
+        native_pen_hid_reports=native_pen_hid_reports+1;
+        return kIOReturnSuccess;
+    }
     bool hasEventDriverCached() {
         if(!eventDriverFound) {
             IORegistryEntry *driver=eventDriver(this,4);
@@ -613,7 +594,7 @@ class NativeHidInput : public IOHIDDevice {
             if(driver && sensorMode==1){native_sensor_hid_reports[0]=1;edge::install(driver);}
             else if(driver && sensorMode==2){native_gyro_hid_reports[0]=1;edge::install(driver);}
             else if(driver && sensorMode==3){native_orient_hid_reports[0]=1;edge::install(driver);}
-            else if(driver && (touchEnabled || touchOnly))edge::install(driver);
+            else if(driver && (touchEnabled || touchOnly || sensorMode==4))edge::install(driver);
         }
         return eventDriverFound;
     }
@@ -661,8 +642,8 @@ public:
     void setTouchOnly() {touchOnly=true;}
     void setSensorMode(uint8_t m) {sensorMode=m;}
     IOWorkLoop *getWorkLoop() const override {return inputLoop;}
-    OSString *newTransportString() const override {return OSString::withCString(sensorMode?"SLPI":(touchOnly?"SPI":"Virtual"));}
-    OSString *newProductString() const override {return OSString::withCString(sensorMode==1?"TB-J716F SLPI Accelerometer":(sensorMode==2?"TB-J716F SLPI Gyroscope":(sensorMode==3?"TB-J716F SLPI Orientation":(touchOnly?"Offline touch digitizer":"Offline HID input probe"))));}
+    OSString *newTransportString() const override {return OSString::withCString((sensorMode>=1 && sensorMode<=3)?"SLPI":((touchOnly||sensorMode==4)?"SPI":"Virtual"));}
+    OSString *newProductString() const override {return OSString::withCString(sensorMode==1?"TB-J716F SLPI Accelerometer":(sensorMode==2?"TB-J716F SLPI Gyroscope":(sensorMode==3?"TB-J716F SLPI Orientation":(sensorMode==4?"OPD2101 Active Stylus":(touchOnly?"Offline touch digitizer":"Offline HID input probe")))));}
     IOReturn newReportDescriptor(IOMemoryDescriptor **out) const override {
         if(!out)return kIOReturnBadArgument;
         if(sensorMode==1) {
@@ -675,6 +656,10 @@ public:
         }
         if(sensorMode==3) {
             *out=IOBufferMemoryDescriptor::withBytes(orientDescriptor,sizeof(orientDescriptor),kIODirectionNone);
+            return *out?kIOReturnSuccess:kIOReturnNoMemory;
+        }
+        if(sensorMode==4) {
+            *out=IOBufferMemoryDescriptor::withBytes(penDescriptor,sizeof(penDescriptor),kIODirectionNone);
             return *out?kIOReturnSuccess:kIOReturnNoMemory;
         }
         unsigned char combined[sizeof(descriptor)+sizeof(touchDescriptor)];
@@ -732,6 +717,7 @@ public:
         if(sensorMode==1){setProperty("Built-In",true);setProperty("SlpiMotionSensor",true);}
         else if(sensorMode==2){setProperty("Built-In",true);setProperty("SlpiGyroSensor",true);}
         else if(sensorMode==3){setProperty("Built-In",true);setProperty("SlpiOrientSensor",true);}
+        else if(sensorMode==4){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);setProperty("Opd2101ActiveStylus",true);}
         else if(touchOnly||touchEnabled){setProperty("Built-In",true);setProperty("DisplayIntegrated",true);setProperty("DigitizerCollectionDispatch",true);}
 #if defined(XNU_TARGET_OS_OSX) && XNU_TARGET_OS_OSX
         // macOS: WindowServer ties a digitizer to the display whose container ID equals the digitizer's kUSBContainerID (a UUID string,
@@ -749,6 +735,8 @@ public:
             if(&native_gyro_set_sink)native_gyro_set_sink(&NativeHidInput::gyroNotify,this);
         } else if(sensorMode==3) {
             if(&native_orient_set_sink)native_orient_set_sink(&NativeHidInput::orientNotify,this);
+        } else if(sensorMode==4) {
+            if(&native_pen_set_sink)native_pen_set_sink(&NativeHidInput::penNotify,this);
         } else {
             if(touchOnly||touchEnabled) {
                 if(&native_touch_set_sink)native_touch_set_sink(&NativeHidInput::touchNotify,this);
@@ -766,6 +754,8 @@ public:
             if(&native_gyro_set_sink)native_gyro_set_sink(nullptr,nullptr);
         } else if(sensorMode==3) {
             if(&native_orient_set_sink)native_orient_set_sink(nullptr,nullptr);
+        } else if(sensorMode==4) {
+            if(&native_pen_set_sink)native_pen_set_sink(nullptr,nullptr);
         } else {
             if((touchOnly||touchEnabled) && &native_touch_set_sink)native_touch_set_sink(nullptr,nullptr);
             if(!touchOnly && &native_buttons_set_sink)native_buttons_set_sink(nullptr,nullptr);
@@ -781,3 +771,4 @@ extern "C" IOService *native_hid_touch_allocate(void) {NativeHidInput *device=ne
 extern "C" IOService *native_hid_sensor_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setSensorMode(1);return device;}
 extern "C" IOService *native_hid_gyro_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setSensorMode(2);return device;}
 extern "C" IOService *native_hid_orient_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setSensorMode(3);return device;}
+extern "C" IOService *native_hid_pen_allocate(void) {NativeHidInput *device=new NativeHidInput;if(device)device->setSensorMode(4);return device;}

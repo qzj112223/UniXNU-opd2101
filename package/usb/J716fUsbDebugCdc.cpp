@@ -64,6 +64,40 @@ extern void j716f_hid_diag_snapshot(char *out, size_t cap) __attribute__((weak_i
 extern void j716f_dwc3_smmu_probe_ro(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_dwc3_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_battery_usb_diag_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern bool j716f_pmic_otg_vbus(bool enable) __attribute__((weak_import));
+extern int opd2101_venus_fw_scan(void) __attribute__((weak_import));
+extern void opd2101_venus_probe(void) __attribute__((weak_import));
+extern void opd2101_venus_hfi_start(void) __attribute__((weak_import));
+extern void opd2101_venus_selftest(void) __attribute__((weak_import));
+extern void opd2101_venus_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_venus_ring_mode(int setVal) __attribute__((weak_import));
+extern int opd2101_iris_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_video_try_async(int mask) __attribute__((weak_import));
+extern int opd2101_video_try_status(char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_iris_event_dump(char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_iris_hex_dump(int idx, char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_venus_dbgq_on(uint32_t level) __attribute__((weak_import));
+extern int opd2101_venus_dbgq_poll(char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_venus_dbgq_drain(void) __attribute__((weak_import));
+extern int opd2101_venus_vcodec0_power(int mode, char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_venus_set_pwrplane(uint32_t en) __attribute__((weak_import));
+extern int opd2101_debug_save_to_disk(void) __attribute__((weak_import));
+extern void opd2101_cam_probe(void) __attribute__((weak_import));
+extern void opd2101_cam_tpg_ro_test(void) __attribute__((weak_import));
+extern int opd2101_cam_step(int step, char *out, size_t cap) __attribute__((weak_import));
+extern int opd2101_cam_step_async(int step) __attribute__((weak_import));
+extern int opd2101_cam_step_async_status(char *out, size_t cap) __attribute__((weak_import));
+extern void opd2101_cam_tpg_test(void) __attribute__((weak_import));
+extern void opd2101_cam_cap_test(void) __attribute__((weak_import));
+extern void opd2101_cam_cap_test_cfg(uint32_t settle, uint32_t assign, uint32_t lanes) __attribute__((weak_import));
+extern int opd2101_cam_cap_status(char *out, size_t cap) __attribute__((weak_import));
+extern void opd2101_cam_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void opd2101_thermal_probe(void) __attribute__((weak_import));
+extern void opd2101_thermal_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void opd2101_als_hid_start(void) __attribute__((weak_import));
+extern void opd2101_als_hid_snapshot(char *out, size_t cap) __attribute__((weak_import));
+extern void opd2101_vt_paravirt_static_init(void) __asm__("__GLOBAL__sub_I_VtParavirt.cpp") __attribute__((weak_import));
+extern int vt_paravirt_attach(void) __attribute__((weak_import));
 extern void j716f_power_control_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern void j716f_sleep_snapshot(char *out, size_t cap) __attribute__((weak_import));
 extern int j716f_sleep_now(void) __attribute__((weak_import));
@@ -119,6 +153,10 @@ extern void j716f_vm_diag_read(uint64_t out[20]) __attribute__((weak_import));
 extern size_t j716f_live_procs_snapshot(char *buf, size_t cap) __attribute__((weak_import));
 extern size_t j716f_vfs_ls(const char *path, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_vfs_cat(const char *path, char *out, size_t cap) __attribute__((weak_import));
+extern size_t j716f_vfs_cat64(const char *path, char *out, size_t cap) __attribute__((weak_import));
+extern size_t j716f_vfs_put(const char *arg, char *out, size_t cap) __attribute__((weak_import));
+extern int j716f_touch_inject_tap(int x, int y, unsigned ms) __attribute__((weak_import));
+extern int j716f_touch_inject_swipe(int x1, int y1, int x2, int y2, unsigned ms) __attribute__((weak_import));
 extern size_t j716f_threads_dump(int pid, char *out, size_t cap) __attribute__((weak_import));
 extern size_t j716f_umem_dump(int pid, uint64_t addr, unsigned len, char *out, size_t cap) __attribute__((weak_import));
 extern int j716f_kill(int pid, int sig) __attribute__((weak_import));
@@ -142,6 +180,10 @@ extern volatile uint64_t native_data_flushes __attribute__((weak_import));
 
 extern volatile uint32_t j716f_hid_events[8] __attribute__((weak_import));
 extern volatile unsigned native_touch_stage __attribute__((weak_import));
+extern volatile unsigned long opd2101_dczva_emulated __attribute__((weak_import));
+extern volatile unsigned long opd2101_dczva_misfire __attribute__((weak_import));
+extern volatile unsigned int opd2101_wimg_cnt[256] __attribute__((weak_import));
+extern volatile int opd2101_rt_as_wb __attribute__((weak_import));
 extern volatile unsigned native_touch_stroke_count __attribute__((weak_import));
 extern char native_touch_rows[4][120] __attribute__((weak_import));
 extern volatile uint32_t j716f_buttons_changes __attribute__((weak_import));
@@ -609,7 +651,7 @@ struct TerminalSession {
     bool logStreamEnabled              = true;
     uint8_t pendingRebootAction        = kRebootNone;
     uint32_t pendingUsbdGoSec          = 0;
-    char cmdLine[256]                  = {};
+    char cmdLine[512]                  = {};
     unsigned cmdLen                    = 0;
 };
 
@@ -756,6 +798,48 @@ static void replayKernelLog(TerminalSession &s) {
     }
     s.klogCursor = seq;
     s.reply.writeStr("\r\n[usb] === TB-J716F kernel log end ===\r\n");
+}
+
+// Integer argument reader for small touch/LED commands: returns false when no digits follow.
+static bool opdCmdInt(const char **pp, int &value) {
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') ++p;
+    bool neg = false;
+    if (*p == '-') { neg = true; ++p; }
+    if (*p < '0' || *p > '9') return false;
+    int v = 0;
+    while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); ++p; }
+    *pp = p;
+    value = neg ? -v : v;
+    return true;
+}
+
+static bool opdCmdU32(const char **pp, uint32_t &value) {
+    const char *p = *pp;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (!*p) return false;
+    uint32_t base = 10u;
+    if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        base = 16u;
+        p += 2;
+    }
+    uint32_t v = 0u;
+    bool any = false;
+    for (;;) {
+        const char c = *p;
+        uint32_t d = 0u;
+        if (c >= '0' && c <= '9') d = static_cast<uint32_t>(c - '0');
+        else if (base == 16u && c >= 'a' && c <= 'f') d = static_cast<uint32_t>(c - 'a' + 10);
+        else if (base == 16u && c >= 'A' && c <= 'F') d = static_cast<uint32_t>(c - 'A' + 10);
+        else break;
+        v = v * base + d;
+        any = true;
+        ++p;
+    }
+    if (!any) return false;
+    *pp = p;
+    value = v;
+    return true;
 }
 
 static void handleCommand(TerminalSession &s, const char *raw) {
@@ -1037,7 +1121,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr("[usb] LS: unavailable\r\n");
         }
     } else if (strncmp(raw, "cat ", 4) == 0) {
-        if (&j716f_vfs_cat) {
+        if (&j716f_vfs_cat64) {
+            const char *arg = raw + 4;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            static char vfs_buf[4096];
+            j716f_vfs_cat64(arg, vfs_buf, sizeof(vfs_buf));
+            s.reply.writeStr(vfs_buf);
+            s.reply.writeStr("\r\n");
+        } else if (&j716f_vfs_cat) {
             const char *arg = raw + 4;
             while (*arg == ' ' || *arg == '\t') ++arg;
             static char vfs_buf[4096];
@@ -1046,6 +1137,46 @@ static void handleCommand(TerminalSession &s, const char *raw) {
             s.reply.writeStr("\r\n");
         } else {
             s.reply.writeStr("[usb] CAT: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "put ", 4) == 0) {
+        if (&j716f_vfs_put) {
+            const char *arg = raw + 4;
+            while (*arg == ' ' || *arg == '\t') ++arg;
+            static char put_buf[1024];
+            j716f_vfs_put(arg, put_buf, sizeof(put_buf));
+            s.reply.writeStr(put_buf);
+        } else {
+            s.reply.writeStr("[usb] PUT: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "hit ", 4) == 0) {
+        if (&j716f_touch_inject_tap) {
+            const char *p = raw + 4;
+            int x = 0, y = 0, ms = 0;
+            if (opdCmdInt(&p, x) && opdCmdInt(&p, y)) {
+                if (!opdCmdInt(&p, ms) || ms <= 0) ms = 70;
+                const int rc = j716f_touch_inject_tap(x, y, (unsigned)ms);
+                snprintf(buf, sizeof(buf), "[usb] HIT x=%d y=%d ms=%d rc=%d\r\n", x, y, ms, rc);
+                s.reply.writeStr(buf);
+            } else {
+                s.reply.writeStr("[usb] HIT: usage hit <x> <y> [ms]  (panel pixels, 1600x2560)\r\n");
+            }
+        } else {
+            s.reply.writeStr("[usb] HIT: unavailable\r\n");
+        }
+    } else if (strncmp(raw, "swipe ", 6) == 0) {
+        if (&j716f_touch_inject_swipe) {
+            const char *p = raw + 6;
+            int x1 = 0, y1 = 0, x2 = 0, y2 = 0, ms = 0;
+            if (opdCmdInt(&p, x1) && opdCmdInt(&p, y1) && opdCmdInt(&p, x2) && opdCmdInt(&p, y2)) {
+                if (!opdCmdInt(&p, ms) || ms <= 0) ms = 240;
+                const int rc = j716f_touch_inject_swipe(x1, y1, x2, y2, (unsigned)ms);
+                snprintf(buf, sizeof(buf), "[usb] SWIPE (%d,%d)->(%d,%d) ms=%d rc=%d\r\n", x1, y1, x2, y2, ms, rc);
+                s.reply.writeStr(buf);
+            } else {
+                s.reply.writeStr("[usb] SWIPE: usage swipe <x1> <y1> <x2> <y2> [ms]  (panel pixels, 1600x2560)\r\n");
+            }
+        } else {
+            s.reply.writeStr("[usb] SWIPE: unavailable\r\n");
         }
     } else if (strEq(raw, "procs")) {
         J716fProcExitStat snap[48] = {};
@@ -1621,6 +1752,14 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                      static_cast<unsigned long long>((maxNs / 100000ULL) % 10ULL));
             s.reply.writeStr(buf);
         }
+    } else if (strncmp(raw, "rtwb ", 5) == 0) {
+        int v = (raw[5] == '1') ? 1 : 0;
+        if (&opd2101_rt_as_wb) {
+            opd2101_rt_as_wb = v;
+        }
+        snprintf(buf, sizeof(buf), "[usb] RTWB: set=%d now=%d\r\n", v,
+                 &opd2101_rt_as_wb ? opd2101_rt_as_wb : -1);
+        s.reply.writeStr(buf);
     } else if (strEq(raw, "touch") || strEq(raw, "input") || strEq(raw, "input.status")) {
         snprintf(buf, sizeof(buf),
                  "[usb] TOUCH: stage=%u strokes=%u btn_mask=0x%x btn_chg=%u btn_err=%d\r\n",
@@ -1629,6 +1768,21 @@ static void handleCommand(TerminalSession &s, const char *raw) {
                  &j716f_buttons_mask ? j716f_buttons_mask : 0u,
                  &j716f_buttons_changes ? j716f_buttons_changes : 0u,
                  &j716f_buttons_error ? j716f_buttons_error : 0);
+        s.reply.writeStr(buf);
+        snprintf(buf, sizeof(buf),
+                 "[usb] DCZVA: emulated=%lu misfire=%lu\r\n",
+                 &opd2101_dczva_emulated ? opd2101_dczva_emulated : 0ul,
+                 &opd2101_dczva_misfire ? opd2101_dczva_misfire : 0ul);
+        s.reply.writeStr(buf);
+        snprintf(buf, sizeof(buf),
+                 "[usb] WIMG: cb=%u wc=%u rt16=%u rt17=%u io=%u wt=%u rtwb=%d\r\n",
+                 &opd2101_wimg_cnt ? opd2101_wimg_cnt[0x2] : 0u,
+                 &opd2101_wimg_cnt ? opd2101_wimg_cnt[0x6] : 0u,
+                 &opd2101_wimg_cnt ? opd2101_wimg_cnt[0x16] : 0u,
+                 &opd2101_wimg_cnt ? opd2101_wimg_cnt[0x17] : 0u,
+                 &opd2101_wimg_cnt ? opd2101_wimg_cnt[0x7] : 0u,
+                 &opd2101_wimg_cnt ? opd2101_wimg_cnt[0xb] : 0u,
+                 &opd2101_rt_as_wb ? opd2101_rt_as_wb : -1);
         s.reply.writeStr(buf);
         if (&j716f_hid_events) {
             snprintf(buf, sizeof(buf), "[usb] HID ev=[%u %u %u %u %u %u %u %u]\r\n",
@@ -1686,6 +1840,291 @@ static void handleCommand(TerminalSession &s, const char *raw) {
         s.reply.writeStr(buf);
         if (&j716f_power_control_snapshot) {
             j716f_power_control_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "video.fw")) {
+        if (&opd2101_venus_fw_scan) {
+            const int rc = opd2101_venus_fw_scan();
+            snprintf(buf, sizeof(buf), "[usb] VENUS.FW: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] VENUS.FW: unavailable\r\n");
+        }
+        if (&opd2101_venus_snapshot) {
+            opd2101_venus_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        }
+    } else if (strEq(raw, "video.probe") || strEq(raw, "video.pas")) {
+        if (&opd2101_venus_probe) {
+            opd2101_venus_probe();
+            s.reply.writeStr("[usb] VENUS.PAS: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] VENUS.PAS: unavailable\r\n");
+        }
+    } else if (strEq(raw, "video.hfi")) {
+        if (&opd2101_venus_hfi_start) {
+            opd2101_venus_hfi_start();
+            s.reply.writeStr("[usb] VENUS.HFI: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] VENUS.HFI: unavailable\r\n");
+        }
+    } else if (strEq(raw, "video.test")) {
+        if (&opd2101_venus_selftest) {
+            opd2101_venus_selftest();
+            s.reply.writeStr("[usb] VENUS.TEST: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] VENUS.TEST: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam.probe")) {
+        if (&opd2101_cam_probe) {
+            opd2101_cam_probe();
+            s.reply.writeStr("[usb] CAM.PROBE: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAM.PROBE: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam.step.status")) {
+        if (&opd2101_cam_step_async_status) {
+            char sb[512];
+            sb[0] = '\0';
+            opd2101_cam_step_async_status(sb, sizeof(sb));
+            if (sb[0]) s.reply.writeStr(sb); else s.reply.writeStr("[usb] CAMSTEP status: empty\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAMSTEP status: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam.mark")) {
+        char mb[2048];
+        mb[0] = '\0';
+        if (&j716f_vfs_cat64) {
+            j716f_vfs_cat64("/private/var/mobile/cam_mark.txt", mb, sizeof(mb));
+            s.reply.writeStr(mb);
+        } else {
+            s.reply.writeStr("[usb] CAMMARK: cat unavailable\r\n");
+        }
+    } else if (strStarts(raw, "cam.step")) {
+        const char *p = raw + 8;
+        int n = -1;
+        (void)opdCmdInt(&p, n);
+        if (&opd2101_cam_step_async) {
+            const int rc = opd2101_cam_step_async(n);
+            snprintf(buf, sizeof(buf), "[usb] CAMSTEP started step=%d rc=%d (poll cam.step.status)\r\n", n, rc);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] CAMSTEP: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam.tpg.ro")) {
+        if (&opd2101_cam_tpg_ro_test) {
+            opd2101_cam_tpg_ro_test();
+            s.reply.writeStr("[usb] CAM.TPG.RO: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAM.TPG.RO: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam.tpg")) {
+        if (&opd2101_cam_tpg_test) {
+            opd2101_cam_tpg_test();
+            s.reply.writeStr("[usb] CAM.TPG: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAM.TPG: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam.cap.status")) {
+        if (&opd2101_cam_cap_status) {
+            char cb[512];
+            cb[0] = '\0';
+            opd2101_cam_cap_status(cb, sizeof(cb));
+            if (cb[0]) s.reply.writeStr(cb); else s.reply.writeStr("[usb] CAP: empty\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAP: unavailable\r\n");
+        }
+    } else if (strStarts(raw, "cam.cap")) {
+        const char *p = raw + 7;
+        uint32_t settle = 0x20u, assign = 0x3210u, lanes = 2u;
+        (void)opdCmdU32(&p, settle);
+        (void)opdCmdU32(&p, assign);
+        (void)opdCmdU32(&p, lanes);
+        if (&opd2101_cam_cap_test_cfg) {
+            opd2101_cam_cap_test_cfg(settle, assign, lanes);
+            snprintf(buf, sizeof(buf), "[usb] CAM.CAP: triggered settle=0x%x assign=0x%x lanes=%u\r\n", settle, assign, lanes);
+            s.reply.writeStr(buf);
+        } else if (&opd2101_cam_cap_test) {
+            opd2101_cam_cap_test();
+            s.reply.writeStr("[usb] CAM.CAP: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] CAM.CAP: unavailable\r\n");
+        }
+    } else if (strStarts(raw, "video.vcodec")) {
+        const char *p = raw + 12;
+        int mode = 0;
+        (void)opdCmdInt(&p, mode);
+        if (&opd2101_venus_vcodec0_power) {
+            char vb[320];
+            vb[0] = '\0';
+            const int rc = opd2101_venus_vcodec0_power(mode, vb, sizeof(vb));
+            snprintf(buf, sizeof(buf), "[usb] VCODEC0 rc=%d %s\r\n", rc, vb);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] VCODEC0: unavailable\r\n");
+        }
+    } else if (strStarts(raw, "video.ring")) {
+        const char *p = raw + 10;
+        int v = 0;
+        if (opdCmdInt(&p, v) && &opd2101_venus_ring_mode) (void)opd2101_venus_ring_mode(v);
+        const int cur = (&opd2101_venus_ring_mode) ? opd2101_venus_ring_mode(-1) : -1;
+        snprintf(buf, sizeof(buf), "[usb] VIDEO.RING: always=%d\r\n", cur);
+        s.reply.writeStr(buf);
+    } else if (strEq(raw, "video.try.status")) {
+        if (&opd2101_video_try_status) {
+            char tb[512];
+            tb[0] = '\0';
+            opd2101_video_try_status(tb, sizeof(tb));
+            if (tb[0]) s.reply.writeStr(tb); else s.reply.writeStr("[usb] TRY: empty\r\n");
+        } else {
+            s.reply.writeStr("[usb] TRY: unavailable\r\n");
+        }
+    } else if (strStarts(raw, "video.pwrplane")) {
+        const char *p = raw + 14;
+        uint32_t en = 0u;
+        (void)opdCmdU32(&p, en);
+        const int rc = (&opd2101_venus_set_pwrplane) ? opd2101_venus_set_pwrplane(en ? 1u : 0u) : -1;
+        snprintf(buf, sizeof(buf), "[usb] PWRPLANE en=%u rc=%d\r\n", en ? 1u : 0u, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "video.try")) {
+        const char *p = raw + 9;
+        uint32_t m = 0u;
+        (void)opdCmdU32(&p, m);
+        const int rc = (&opd2101_video_try_async) ? opd2101_video_try_async(static_cast<int>(m)) : -1;
+        snprintf(buf, sizeof(buf), "[usb] TRY started mask=0x%x rc=%d\r\n", m, rc);
+        s.reply.writeStr(buf);
+    } else if (strStarts(raw, "video.dbg")) {
+        const char *p = raw + 9;
+        int lv = 0x7f;
+        if (opdCmdInt(&p, lv)) {
+            const int rc = (&opd2101_venus_dbgq_on) ? opd2101_venus_dbgq_on(static_cast<uint32_t>(lv)) : -1;
+            snprintf(buf, sizeof(buf), "[usb] DBGQ set level=%d rc=%d\r\n", lv, rc);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] usage: video.dbg <level>\r\n");
+        }
+    } else if (strEq(raw, "dbg.save")) {
+        const int n = (&opd2101_debug_save_to_disk) ? opd2101_debug_save_to_disk() : -1;
+        snprintf(buf, sizeof(buf), "[usb] DBG.SAVE: wrote %d bytes\r\n", n);
+        s.reply.writeStr(buf);
+    } else if (strEq(raw, "dbgq")) {
+        if (&opd2101_venus_dbgq_poll) {
+            for (int i = 0; i < 24; ++i) {
+                char db[256];
+                db[0] = '\0';
+                const int n = opd2101_venus_dbgq_poll(db, sizeof(db) - 2);
+                if (n <= 0) break;
+                s.reply.writeStr(db);
+                if (strncmp(db, "[usb] DBGQ: empty", 16) == 0) break;
+            }
+        } else {
+            s.reply.writeStr("[usb] DBGQ: unavailable\r\n");
+        }
+    } else if (strEq(raw, "iris.hex")) {
+        if (&opd2101_iris_hex_dump) {
+            for (int i = 0; i < 40; ++i) {
+                char hb[400];
+                hb[0] = '\0';
+                opd2101_iris_hex_dump(i, hb, sizeof(hb));
+                if (strncmp(hb, "EMPTY", 5) == 0) break;
+                s.reply.writeStr(hb);
+            }
+        } else {
+            s.reply.writeStr("[usb] IRIS.HEX: unavailable\r\n");
+        }
+    } else if (strEq(raw, "iris.ev")) {
+        if (&opd2101_iris_event_dump) {
+            char eb[768];
+            eb[0] = '\0';
+            opd2101_iris_event_dump(eb, sizeof(eb));
+            s.reply.writeStr(eb);
+        } else {
+            s.reply.writeStr("[usb] EVLOG: unavailable\r\n");
+        }
+    } else if (strEq(raw, "iris") || strEq(raw, "video.iris")) {
+        if (&opd2101_iris_snapshot) {
+            char ibuf[1536];
+            ibuf[0] = '\0';
+            const int r = opd2101_iris_snapshot(ibuf, sizeof(ibuf));
+            if (r > 0) {
+                uint32_t off = 0;
+                const uint32_t total = (static_cast<uint32_t>(r) < sizeof(ibuf)) ? static_cast<uint32_t>(r) : sizeof(ibuf);
+                while (off < total) {
+                    uint32_t chunk = total - off;
+                    if (chunk > 120u) chunk = 120u;
+                    if (s.reply.freeBytes() < chunk + 16u) IOSleep(5);
+                    if (s.reply.freeBytes() < chunk) break;
+                    if (!s.reply.write(ibuf + off, chunk)) break;
+                    off += chunk;
+                }
+            } else {
+                s.reply.writeStr("[usb] IRIS: snapshot failed\r\n");
+            }
+        } else {
+            s.reply.writeStr("[usb] IRIS: unavailable\r\n");
+        }
+    } else if (strEq(raw, "video") || strEq(raw, "venus")) {
+        if (&opd2101_venus_snapshot) {
+            opd2101_venus_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] VENUS: unavailable\r\n");
+        }
+    } else if (strEq(raw, "cam") || strEq(raw, "camera")) {
+        if (&opd2101_cam_snapshot) {
+            opd2101_cam_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] CAM: unavailable\r\n");
+        }
+    } else if (strEq(raw, "thermal.probe")) {
+        if (&opd2101_thermal_probe) {
+            opd2101_thermal_probe();
+            s.reply.writeStr("[usb] THERMAL.PROBE: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] THERMAL.PROBE: unavailable\r\n");
+        }
+    } else if (strEq(raw, "als.start")) {
+        if (&opd2101_als_hid_start) {
+            opd2101_als_hid_start();
+            s.reply.writeStr("[usb] ALS.START: triggered\r\n");
+        } else {
+            s.reply.writeStr("[usb] ALS.START: unavailable\r\n");
+        }
+    } else if (strEq(raw, "vt.start")) {
+        if (&opd2101_vt_paravirt_static_init) opd2101_vt_paravirt_static_init();
+        if (&vt_paravirt_attach) {
+            const int rc = vt_paravirt_attach();
+            snprintf(buf, sizeof(buf), "[usb] VT.START: rc=%d\r\n", rc);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] VT.START: unavailable\r\n");
+        }
+    } else if (strEq(raw, "thermal") || strEq(raw, "temp")) {
+        if (&opd2101_thermal_snapshot) {
+            opd2101_thermal_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] THERMAL: unavailable\r\n");
+        }
+    } else if (strEq(raw, "als")) {
+        if (&opd2101_als_hid_snapshot) {
+            opd2101_als_hid_snapshot(buf, sizeof(buf));
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] ALS: unavailable\r\n");
+        }
+    } else if (strEq(raw, "otg.vbus 0") || strEq(raw, "otg.vbus 1")) {
+        const bool en = (raw[9] == '1');
+        if (&j716f_pmic_otg_vbus) {
+            const bool ok = j716f_pmic_otg_vbus(en);
+            snprintf(buf, sizeof(buf), "[usb] OTG.VBUS %s -> ok=%u\r\n", en ? "ON" : "OFF", ok ? 1u : 0u);
+            s.reply.writeStr(buf);
+        } else {
+            s.reply.writeStr("[usb] OTG.VBUS: unavailable\r\n");
+        }
+        if (&j716f_battery_usb_diag_snapshot) {
+            j716f_battery_usb_diag_snapshot(buf, sizeof(buf));
             s.reply.writeStr(buf);
         }
     } else if (strEq(raw, "usbd") || strEq(raw, "usbd status")) {

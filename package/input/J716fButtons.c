@@ -80,6 +80,57 @@ static void combo_swipe_thread(void *parameter, int wait_result) {
   __atomic_store_n(&g_swipe_busy, 0U, __ATOMIC_RELEASE);
 }
 
+/* ---- Debug synthetic touch injection for the COM5 terminal (hit / swipe) ----
+ * Coordinates are portrait panel pixels (1600 x 2560), the same frame
+ * Opd2101Touch publishes, scaled here into its 30480 x 20320 HID space.
+ */
+int j716f_touch_inject_tap(int x, int y, unsigned ms) {
+  if (x < 0) x = 0;
+  if (x > 1599) x = 1599;
+  if (y < 0) y = 0;
+  if (y > 2559) y = 2559;
+  const int xs = (x * 30479 + 799) / 1599;
+  const int ys = (y * 20319 + 1279) / 2559;
+  __atomic_store_n(&native_touch_injecting, 1U, __ATOMIC_RELEASE);
+  publish_single_touch(1U, 9, xs, ys);
+  IOSleep(ms ? ms : 70U);
+  publish_single_touch(0U, 9, xs, ys);
+  IOSleep(40);
+  __atomic_store_n(&native_touch_injecting, 0U, __ATOMIC_RELEASE);
+  return 0;
+}
+
+int j716f_touch_inject_swipe(int x1, int y1, int x2, int y2, unsigned ms) {
+  if (x1 < 0) x1 = 0;
+  if (x1 > 1599) x1 = 1599;
+  if (x2 < 0) x2 = 0;
+  if (x2 > 1599) x2 = 1599;
+  if (y1 < 0) y1 = 0;
+  if (y1 > 2559) y1 = 2559;
+  if (y2 < 0) y2 = 0;
+  if (y2 > 2559) y2 = 2559;
+  if (ms < 30) ms = 30;
+  if (ms > 3000) ms = 3000;
+  const unsigned steps = ms / 10U;
+  __atomic_store_n(&native_touch_injecting, 1U, __ATOMIC_RELEASE);
+  for (unsigned i = 0; i <= steps; ++i) {
+    const int x = x1 + ((x2 - x1) * (int)i) / (int)steps;
+    const int y = y1 + ((y2 - y1) * (int)i) / (int)steps;
+    const int xs = (x * 30479 + 799) / 1599;
+    const int ys = (y * 20319 + 1279) / 2559;
+    publish_single_touch(1U, 9, xs, ys);
+    IOSleep(10);
+  }
+  {
+    const int xs = (x2 * 30479 + 799) / 1599;
+    const int ys = (y2 * 20319 + 1279) / 2559;
+    publish_single_touch(0U, 9, xs, ys);
+  }
+  IOSleep(40);
+  __atomic_store_n(&native_touch_injecting, 0U, __ATOMIC_RELEASE);
+  return 0;
+}
+
 static volatile uint32_t *observer_for(volatile uint32_t *core, uint32_t apids, uint32_t ppid) {
   for (uint32_t i = 0; i < apids; ++i) {
     uint32_t map = core[(SPMI_APID_MAP + 4U * i) / 4U];

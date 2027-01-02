@@ -54,6 +54,7 @@ extern int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst)
 extern int armcpu_spi_attach(uint32_t, bool, void (*)(void *), void *, uint32_t *, uint64_t *)
     __attribute__((weak_import));
 extern void j716f_slpi_on_ipcc(uint32_t ipcc_id) __attribute__((weak_import));
+extern int j716f_qcom_vrm_enable(const char *name, uint32_t mv) __attribute__((weak_import));
 }
 
 namespace {
@@ -300,6 +301,31 @@ struct AudioState {
     uint32_t capStops = 0u;
     uint32_t capResyncs = 0u;
     int32_t capLastErr = 0;
+
+    /* OPD2101 WCD938x SoundWire TX Master (swr2 @ 0x03230000) bring-up & diag */
+    Window swr2W = {};
+    Window tlmmNorthW = {};
+    int32_t swr2Stage = 0;
+    int32_t swr2Err = 0;
+    uint32_t swr2Ver = 0u;
+    uint32_t swr2CompSts = 0u;
+    uint32_t swr2EnumSts = 0u;
+    uint32_t swr2DevNum = 0u;
+    uint32_t swr2WcdId = 0u;
+    uint32_t swr2ResetGpio = 32u;
+    uint32_t swr2AdcRc = 0u;
+    int32_t swr2S4aRc = -99;
+    int32_t swr2BobRc = -99;
+    uint32_t swr2SlaveSts = 0u;
+    Window rxMuxW = {};
+    Window rxMacroW = {};
+    Window swr1W = {};
+    uint32_t swr1Ver = 0u;
+    uint32_t swr1Sts = 0u;
+    uint32_t swr1Enum = 0u;
+    uint32_t swr1Slave = 0u;
+    uint32_t rxClkMask = 0u;
+    uint32_t macroCtlDiag = 0u;
 };
 
 AudioState g;
@@ -2353,11 +2379,21 @@ void selectBoleroDmicLocked(uint32_t dmicIdx) {
 
     /* Mute DEC2 while switching mux */
     wr32(g.txMacroW, pathCtl, (rd32(g.txMacroW, pathCtl) & ~0x3Fu) | 0x04u | 0x10u);
-    /* Select MSM_DMIC (0) in CFG1, and DMIC0..DMIC3 (1..4) in CFG0 bits [7:4] */
-    wr32(g.txMacroW, muxCfg1, rd32(g.txMacroW, muxCfg1) & ~0x3u);
-    wr32(g.txMacroW, muxCfg0, (rd32(g.txMacroW, muxCfg0) & ~0xF0u) | (((dmicIdx + 1u) & 0xFu) << 4));
-    /* ADC_DMIC_SEL = 1 (bit 7), HPF = 75 Hz (1 << 5), ADC_MODE = default (0) */
-    wr32(g.txMacroW, pathCfg, (rd32(g.txMacroW, pathCfg) & ~0xE6u) | 0xA0u);
+    if (g.swr2DevNum != 0u && g.swr2WcdId != 0u) {
+        /* OPD2101 WCD938x SoundWire AMIC path:
+         * CFG1 low 2 bits = 1 (SWR_MIC), CFG0 low 4 bits = 1 (ADC0=WCD ADC1) or 4 (ADC3=WCD ADC4),
+         * pathCfg BIT(7) = 0 (ADC_DMIC_SEL = AMIC/SWR_ADC), HPF = 75 Hz (0x20). */
+        wr32(g.txMacroW, muxCfg1, (rd32(g.txMacroW, muxCfg1) & ~0x3u) | 0x1u);
+        const uint32_t smic = ((dmicIdx & 1u) == 0u) ? 1u : 4u;
+        wr32(g.txMacroW, muxCfg0, (rd32(g.txMacroW, muxCfg0) & ~0xFu) | smic);
+        wr32(g.txMacroW, pathCfg, (rd32(g.txMacroW, pathCfg) & ~0xE6u) | 0x20u);
+    } else {
+        /* Select MSM_DMIC (0) in CFG1, and DMIC0..DMIC3 (1..4) in CFG0 bits [7:4] */
+        wr32(g.txMacroW, muxCfg1, rd32(g.txMacroW, muxCfg1) & ~0x3u);
+        wr32(g.txMacroW, muxCfg0, (rd32(g.txMacroW, muxCfg0) & ~0xF0u) | (((dmicIdx + 1u) & 0xFu) << 4));
+        /* ADC_DMIC_SEL = 1 (bit 7), HPF = 75 Hz (1 << 5), ADC_MODE = default (0) */
+        wr32(g.txMacroW, pathCfg, (rd32(g.txMacroW, pathCfg) & ~0xE6u) | 0xA0u);
+    }
     /* Enable DEC2 clock (bit 5) at 48 kHz (0x04), keep muted during HPF reset */
     wr32(g.txMacroW, pathCtl, (rd32(g.txMacroW, pathCtl) & ~0x3Fu) | 0x20u | 0x10u | 0x04u);
     /* Toggle HPF zero-gate per lpass-tx-macro.c */
@@ -2370,6 +2406,440 @@ void selectBoleroDmicLocked(uint32_t dmicIdx) {
     IOSleep(45);
     /* Unmute DEC2 */
     wr32(g.txMacroW, pathCtl, rd32(g.txMacroW, pathCtl) & ~0x10u);
+}
+
+/* ---- OPD2101 WCD938x SoundWire TX Master (swr2 @ 0x03230000) ----
+ * Verified against OPD2101 14.1801 dtbo.img (entry 31) & odm_mixer_paths.xml:
+ *   - tx_swr_master @ 0x03230000, swr-master-version 0x1050001, master_id 3, num_ports 5
+ *   - wcd938x-tx-slave reg = <0x0d 0x1170223> (MIPI SDW manufacturer 0x0217, part 0x010e/0x0117)
+ *   - LPI TLMM GPIO 0 (CLK, func1, 2mA, no bias), GPIO 1/2 (DATA0/1, func1, 2mA, bus-hold)
+ *   - TLMM GPIO 32 (wcd938x_reset_active, func2, 16mA, output-high)
+ *   - Supplies: S4A (1.8V), BOB (vdd-mic-bias); speaker-mic routes ADC4(ADC3)/ADC1(ADC0) -> DEC0/DEC1
+ */
+static constexpr uint64_t kOpdSwr2Phys        = 0x03230000ULL;
+static constexpr uint32_t kOpdSwr2Size        = 0x00002000u;
+static constexpr uint64_t kOpdTlmmBasePhys    = 0x0F100000ULL; /* Kona TLMM base for GPIO32 */
+static constexpr uint32_t kOpdTlmmGpio32Off   = 0x00020000u; /* South/East tile check via read */
+
+static constexpr uint32_t kSwrmCompHwVersion      = 0x0000u;
+static constexpr uint32_t kSwrmCompCfgAddr        = 0x0004u;
+static constexpr uint32_t kSwrmCompSwReset        = 0x0008u;
+static constexpr uint32_t kSwrmCompStatus         = 0x0014u;
+static constexpr uint32_t kSwrmLinkManagerEe      = 0x0018u;
+static constexpr uint32_t kSwrmCompParams         = 0x0100u;
+static constexpr uint32_t kSwrmEnumCfgAddr        = 0x0500u;
+static constexpr uint32_t kSwrmEnumStatus         = 0x0504u;
+static constexpr uint32_t kSwrmCmdFifoWrCmd       = 0x0300u;
+static constexpr uint32_t kSwrmCmdFifoRdCmd       = 0x0304u;
+static constexpr uint32_t kSwrmCmdFifoCmd         = 0x0308u;
+static constexpr uint32_t kSwrmCmdFifoStatus      = 0x030Cu;
+static constexpr uint32_t kSwrmCmdFifoCfgAddr     = 0x0314u;
+static constexpr uint32_t kSwrmCmdFifoRdFifoAddr  = 0x0318u;
+static constexpr uint32_t kSwrmInterruptStatus    = 0x0200u;
+static constexpr uint32_t kSwrmInterruptMaskAddr  = 0x0204u;
+static constexpr uint32_t kSwrmInterruptClear     = 0x0208u;
+static constexpr uint32_t kSwrmInterruptCpuEn     = 0x0210u;
+static constexpr uint32_t kSwrmInterruptRmsk      = 0x0001FFFFu;
+static constexpr uint32_t kSwrmMcpFrameCtrlBank0  = 0x101Cu;
+static constexpr uint32_t kSwrmMcpFrameCtrlBank1  = 0x105Cu;
+static constexpr uint32_t kSwrmMcpBusCtrl         = 0x1044u;
+static constexpr uint32_t kSwrmMcpCfgAddr         = 0x1048u;
+static constexpr uint32_t kSwrmMcpSlaveStatus     = 0x1090u;
+
+static inline uint32_t swrmEnumSlaveDevId1(uint32_t m) { return 0x0530u + 8u * m; }
+static inline uint32_t swrmEnumSlaveDevId2(uint32_t m) { return 0x0534u + 8u * m; }
+
+/* Exact Qualcomm SWRM_REG_VAL_PACK(data, dev, id, reg) layout from drivers/soundwire/qcom.c */
+static inline uint32_t swr2MakeCmd(uint8_t devNum, uint16_t regAddr, uint8_t data, uint8_t cmdId) {
+    return (static_cast<uint32_t>(regAddr) & 0xFFFFu) |
+           ((static_cast<uint32_t>(cmdId) & 0x0Fu) << 16) |
+           ((static_cast<uint32_t>(devNum) & 0x0Fu) << 20) |
+           ((static_cast<uint32_t>(data) & 0xFFu) << 24);
+}
+
+static uint8_t gSwrRdCmdId = 0u;
+static uint8_t gSwrWrCmdId = 0u;
+
+static uint8_t swrNextCmdId(uint8_t &cur) {
+    cur = (cur < 14u) ? static_cast<uint8_t>(cur + 1u) : 1u;
+    return cur;
+}
+
+static bool swrReadByte(Window &w, uint8_t devNum, uint16_t regAddr, uint8_t *outVal) {
+    if (!w.va || !outVal) return false;
+    const uint8_t id = swrNextCmdId(gSwrRdCmdId);
+    /* For reads, data field encodes read length (QCOM_SWRM_MAX_RD_LEN = 1). */
+    const uint32_t cmd = swr2MakeCmd(devNum, regAddr, 1u, id);
+    IODelay(100);
+    wr32(w, kSwrmCmdFifoRdCmd, cmd);
+    IODelay(250);
+    for (unsigned attempt = 0; attempt < 3u; ++attempt) {
+        bool avail = false;
+        for (unsigned i = 0; i < 30u; ++i) {
+            const uint32_t st = rd32(w, kSwrmCmdFifoStatus);
+            if ((st & 0x001F0000u) != 0u) { /* SWRM_RD_CMD_FIFO_CNT_MASK = GENMASK(20, 16) */
+                avail = true;
+                break;
+            }
+            IODelay(500);
+        }
+        if (!avail) return false;
+        const uint32_t rv = rd32(w, kSwrmCmdFifoRdFifoAddr);
+        const uint8_t rspId = static_cast<uint8_t>((rv >> 8) & 0x0Fu); /* GENMASK(11, 8) */
+        if (rspId == id) {
+            *outVal = static_cast<uint8_t>(rv & 0xFFu);
+            return true;
+        }
+        if (attempt < 2u) {
+            IODelay(500);
+            wr32(w, kSwrmCmdFifoCmd, 1u); /* SWRM_CMD_FIFO_FLUSH */
+            wr32(w, kSwrmCmdFifoRdCmd, cmd);
+        }
+    }
+    return false;
+}
+
+static bool swrWriteByte(Window &w, uint8_t devNum, uint16_t regAddr, uint8_t val) {
+    if (!w.va) return false;
+    const uint32_t params = rd32(w, kSwrmCompParams);
+    const uint32_t wrDepth = (params >> 10) & 0x1Fu;
+    const uint32_t maxDepth = wrDepth ? wrDepth : 16u;
+    bool space = false;
+    for (unsigned i = 0; i < 30u; ++i) {
+        const uint32_t st = rd32(w, kSwrmCmdFifoStatus);
+        const uint32_t outCmds = (st >> 8) & 0x1Fu; /* SWRM_WR_CMD_FIFO_CNT_MASK = GENMASK(12, 8) */
+        if (outCmds < maxDepth) {
+            space = true;
+            break;
+        }
+        IODelay(500);
+    }
+    if (!space) return false;
+    const uint8_t id = swrNextCmdId(gSwrWrCmdId);
+    wr32(w, kSwrmCmdFifoWrCmd, swr2MakeCmd(devNum, regAddr, val, id));
+    IODelay(150);
+    return true;
+}
+
+static bool swrUpdateBits(Window &w, uint8_t devNum, uint16_t regAddr, uint8_t mask, uint8_t val) {
+    uint8_t cur = 0u;
+    if (!swrReadByte(w, devNum, regAddr, &cur)) return false;
+    const uint8_t next = static_cast<uint8_t>((cur & ~mask) | (val & mask));
+    return swrWriteByte(w, devNum, regAddr, next);
+}
+
+static bool swrBroadcastWrite(Window &w, uint16_t regAddr, uint8_t val) {
+    if (!w.va) return false;
+    /* dev = 0x0F (SDW_BROADCAST_DEV_NUM), cmdId = 0x0F (SWR_BROADCAST_CMD_ID) */
+    wr32(w, kSwrmCmdFifoWrCmd, swr2MakeCmd(0x0Fu, regAddr, val, 0x0Fu));
+    IOSleep(10);
+    return true;
+}
+
+static inline uint32_t swrmDpPortCtrlBank(uint32_t portNum, uint32_t bank) {
+    return 0x1124u + 0x100u * (portNum - 1u) + 0x40u * bank;
+}
+static inline uint32_t swrmDpPortCtrl2Bank(uint32_t portNum, uint32_t bank) {
+    return 0x1128u + 0x100u * (portNum - 1u) + 0x40u * bank;
+}
+static inline uint32_t swrmDpPortHCtrlBank(uint32_t portNum, uint32_t bank) {
+    return 0x1134u + 0x100u * (portNum - 1u) + 0x40u * bank;
+}
+static inline uint32_t swrmMcpFrameCtrlBank(uint32_t bank) {
+    return 0x101Cu + 0x40u * bank;
+}
+
+static void swrMasterInitRegs(Window &w) {
+    /* Exact sequence from upstream drivers/soundwire/qcom.c qcom_swrm_init() */
+    wr32(w, kSwrmLinkManagerEe, 0x01u);
+    /* v1.5.1 defaults: rows=50 (idx 1 -> bits [7:3]), cols=16 (idx 7 -> bits [2:0]) => 0x0F */
+    wr32(w, kSwrmMcpFrameCtrlBank0, (1u << 3) | 7u);
+    /* Enable auto enumeration */
+    wr32(w, kSwrmEnumCfgAddr, 0x01u);
+    /* Clear and unmask SoundWire interrupts */
+    wr32(w, kSwrmInterruptClear, 0xFFFFFFFFu);
+    wr32(w, kSwrmInterruptMaskAddr, kSwrmInterruptRmsk);
+    /* Configure MAX_NUM_OF_CMD_NO_PINGS = 0x1F at GENMASK(21, 17) via RMW */
+    uint32_t mcpCfg = rd32(w, kSwrmMcpCfgAddr);
+    mcpCfg = (mcpCfg & ~0x003E0000u) | (0x1Fu << 17);
+    wr32(w, kSwrmMcpCfgAddr, mcpCfg);
+    /* Start SoundWire bus clock: SWRM_MCP_BUS_CLK_START = BIT(1) */
+    wr32(w, kSwrmMcpBusCtrl, 0x02u);
+    /* Configure CMD FIFO retries + continue exec on ignore */
+    wr32(w, kSwrmCmdFifoCfgAddr, 0x80000007u);
+    /* Set IRQ to pulse + enable component */
+    wr32(w, kSwrmCompCfgAddr, 0x03u);
+    /* Enable CPU IRQs */
+    wr32(w, kSwrmInterruptCpuEn, kSwrmInterruptRmsk);
+}
+
+static void probeOpd2101Wcd938xSwr2Locked() {
+    g.swr2Stage = 1;
+    g.swr2Err = 0;
+
+    /* Enable WCD938x static PMIC supplies from OPD2101 e31.dts: S4A (1.8V) and BOB (mic bias). */
+    if (&j716f_qcom_vrm_enable) {
+        g.swr2S4aRc = j716f_qcom_vrm_enable("smpa4", 1800u);
+        g.swr2BobRc = j716f_qcom_vrm_enable("bobc1", 3312u);
+        IOLog("[OPD2101 swr2] rails: smpa4(1800mV)=%d bobc1(3312mV)=%d\n",
+              g.swr2S4aRc, g.swr2BobRc);
+        IOSleep(10);
+    }
+
+    if (!mapWindow(g.swr2W, kOpdSwr2Phys, kOpdSwr2Size)) {
+        g.swr2Err = -12;
+        return;
+    }
+    /* Read SWR2 hardware version safely before changing any clock/pin state */
+    g.swr2Ver = rd32(g.swr2W, kSwrmCompHwVersion);
+    g.swr2CompSts = rd32(g.swr2W, kSwrmCompStatus);
+    if (g.swr2Ver == 0u || g.swr2Ver == 0xFFFFFFFFu) {
+        g.swr2Err = -19;
+        IOLog("[OPD2101 swr2] version invalid: 0x%08x\n", g.swr2Ver);
+        return;
+    }
+    g.swr2Stage = 2;
+
+    /* Configure LPI TLMM TX SWR pins from OPD2101 e31.dts:
+     *   GPIO 0 (CLK):   func1 (0x04), 2mA (0x00), slew1, no-bias -> 0x204 (output)
+     *   GPIO 1 (DATA0): func1 (0x04), 2mA (0x00), bus-hold (0x02) -> 0x006
+     *   GPIO 2 (DATA1): func1 (0x04), 2mA (0x00), bus-hold (0x02) -> 0x006
+     */
+    if (g.lpiTlmmW.va) {
+        wr32(g.lpiTlmmW, 0u * J716F_LPASS_LPI_STRIDE + 0u, 0x204u);
+        wr32(g.lpiTlmmW, 1u * J716F_LPASS_LPI_STRIDE + 0u, 0x006u);
+        wr32(g.lpiTlmmW, 2u * J716F_LPASS_LPI_STRIDE + 0u, 0x005u); /* tx_swr_data2: bias-pull-down */
+        /* RX SWR pins from e31.dts: GPIO 3 (CLK func1), GPIO 4 (DATA0 func1), GPIO 5 (DATA1 func2) */
+        wr32(g.lpiTlmmW, 3u * J716F_LPASS_LPI_STRIDE + 0u, 0x204u);
+        wr32(g.lpiTlmmW, 4u * J716F_LPASS_LPI_STRIDE + 0u, 0x006u);
+        wr32(g.lpiTlmmW, 5u * J716F_LPASS_LPI_STRIDE + 0u, 0x00Au);
+    }
+
+    /* Enable TX MCLK + TX SWR clock in Bolero TX Macro (0x0000 / 0x0008) */
+    if (g.txMacroW.va) {
+        wr32(g.txMacroW, 0x0000u, rd32(g.txMacroW, 0x0000u) | 0x01u);
+        wr32(g.txMacroW, 0x0008u, rd32(g.txMacroW, 0x0008u) | 0x01u);
+    }
+    /* Enable RX MCLK + RX SWR clock in Bolero RX Macro (SM8250: 0x0000 / 0x0008) */
+    if (mapWindow(g.rxMacroW, 0x03200000ULL, 0x1000u)) {
+        wr32(g.rxMacroW, 0x0000u, rd32(g.rxMacroW, 0x0000u) | 0x03u);
+        wr32(g.rxMacroW, 0x0008u, rd32(g.rxMacroW, 0x0008u) | 0x01u);
+    }
+    g.macroCtlDiag = ((g.rxMacroW.va ? (rd32(g.rxMacroW, 0x0008u) & 0xFFFFu) : 0u) << 16) |
+                     (g.txMacroW.va ? (rd32(g.txMacroW, 0x0008u) & 0xFFFFu) : 0u);
+    if (mapWindow(g.swr1W, 0x03210000ULL, 0x2000u)) {
+        g.swr1Ver = rd32(g.swr1W, kSwrmCompHwVersion);
+        g.swr1Sts = rd32(g.swr1W, kSwrmCompStatus);
+    }
+    /* Enable Bolero RX MCLK mode muxsel (qcom,rx_mclk_mode_muxsel = 0x33240d8) */
+    if (mapWindow(g.rxMuxW, 0x03324000ULL, 0x1000u)) {
+        wr32(g.rxMuxW, 0x00D8u, rd32(g.rxMuxW, 0x00D8u) | 0x01u);
+    }
+    g.swr2Stage = 3;
+
+    /* Release WCD938x reset GPIO 32 (Kona TLMM SOUTH tile 0x0F520000) — pulse low then high */
+    if (mapWindow(g.tlmmNorthW, 0x0F520000ULL, 0x1000u)) {
+        const uint32_t oldCfg = rd32(g.tlmmNorthW, 0u);
+        wr32(g.tlmmNorthW, 0u, 0x3C0u); /* func=0 GPIO, 16mA drive (0x1C0), OE (0x200), no-pull */
+        wr32(g.tlmmNorthW, 4u, 0x0u);   /* pull reset low */
+        IOSleep(5);
+        wr32(g.tlmmNorthW, 4u, 0x2u);   /* BIT1=OUT=1 release reset high */
+        IOSleep(15);
+        IOLog("[OPD2101 swr2] GPIO32 reset pulsed (oldCfg=0x%08x newCfg=0x%08x io=0x%08x)\n",
+              oldCfg, rd32(g.tlmmNorthW, 0u), rd32(g.tlmmNorthW, 4u));
+    }
+
+    /* Standard Qualcomm SoundWire Master bring-up sequence:
+     * soft reset -> COMP_ENABLE | AUTO_ENUM -> MCP_CFG -> FRAME_CTRL -> BUS_CLK -> ENUM_CFG */
+    const bool swr1Ok = (g.swr1W.va && g.swr1Ver != 0u && g.swr1Ver != 0xFFFFFFFFu);
+    wr32(g.swr2W, kSwrmCompSwReset, 0x01u);
+    if (swr1Ok) wr32(g.swr1W, kSwrmCompSwReset, 0x01u);
+    IOSleep(5);
+    wr32(g.swr2W, kSwrmCompSwReset, 0x00u);
+    if (swr1Ok) wr32(g.swr1W, kSwrmCompSwReset, 0x00u);
+    IOSleep(5);
+    /* Read-only probe of GPIO32 across all 3 SM8250 TLMM tiles (West/South/North) */
+    {
+        Window tW = {}, tN = {};
+        uint32_t cfgW = 0xDEADu, cfgS = 0xDEADu, cfgN = 0xDEADu;
+        if (mapWindow(tW, 0x0F120000ULL, 0x1000u)) { cfgW = rd32(tW, 0u); unmapWindow(tW); }
+        if (g.tlmmNorthW.va) cfgS = rd32(g.tlmmNorthW, 0u);
+        if (mapWindow(tN, 0x0F920000ULL, 0x1000u)) { cfgN = rd32(tN, 0u); unmapWindow(tN); }
+        IOLog("[OPD2101 swr2] GPIO32 tiles W=0x%08x S=0x%08x N=0x%08x\n", cfgW, cfgS, cfgN);
+    }
+    /* Assign SoundWire Link Manager EE & initialize SWRM per upstream qcom_swrm_init() */
+    swrMasterInitRegs(g.swr2W);
+    if (swr1Ok) swrMasterInitRegs(g.swr1W);
+    IOSleep(40);
+    g.swr2CompSts = rd32(g.swr2W, kSwrmCompStatus);
+    g.swr2EnumSts = rd32(g.swr2W, kSwrmEnumStatus);
+    if (swr1Ok) {
+        g.swr1Sts = rd32(g.swr1W, kSwrmCompStatus);
+        g.swr1Enum = rd32(g.swr1W, kSwrmEnumStatus);
+    }
+    /* If neither bus enumerated a slave, retry with e31.dts wcd938x_reset_active (func2, 16mA, OE) */
+    if (g.swr2EnumSts == 0u && g.swr1Enum == 0u && rd32(g.swr2W, kSwrmMcpSlaveStatus) == 0u && g.tlmmNorthW.va) {
+        wr32(g.tlmmNorthW, 0u, 0x3C8u);
+        wr32(g.tlmmNorthW, 4u, 0x2u);
+        IOSleep(20);
+        wr32(g.swr2W, kSwrmEnumCfgAddr, 0x01u);
+        if (swr1Ok) wr32(g.swr1W, kSwrmEnumCfgAddr, 0x01u);
+        IOSleep(30);
+        g.swr2CompSts = rd32(g.swr2W, kSwrmCompStatus);
+        g.swr2EnumSts = rd32(g.swr2W, kSwrmEnumStatus);
+        if (swr1Ok) {
+            g.swr1Sts = rd32(g.swr1W, kSwrmCompStatus);
+            g.swr1Enum = rd32(g.swr1W, kSwrmEnumStatus);
+        }
+    }
+    const uint32_t slaveSts = rd32(g.swr2W, kSwrmMcpSlaveStatus);
+    g.swr2SlaveSts = slaveSts;
+    g.swr1Slave = swr1Ok ? rd32(g.swr1W, kSwrmMcpSlaveStatus) : 0u;
+    g.swr2Stage = 4;
+
+    /* Read hardware auto-enumeration table (SWRM_ENUMERATOR_SLAVE_DEV_ID_1/2(m), m=1..11) */
+    uint8_t foundDev = 0u;
+    for (uint32_t m = 1u; m <= 11u; ++m) {
+        const uint32_t id1 = rd32(g.swr2W, swrmEnumSlaveDevId1(m));
+        const uint32_t id2 = rd32(g.swr2W, swrmEnumSlaveDevId2(m));
+        if (id1 || id2) {
+            IOLog("[OPD2101 swr2] enum m=%u devid1=0x%08x devid2=0x%08x\n", m, id1, id2);
+            if (!foundDev) foundDev = static_cast<uint8_t>(m);
+        }
+    }
+    if (swr1Ok) {
+        for (uint32_t m = 1u; m <= 11u; ++m) {
+            const uint32_t id1 = rd32(g.swr1W, swrmEnumSlaveDevId1(m));
+            const uint32_t id2 = rd32(g.swr1W, swrmEnumSlaveDevId2(m));
+            if (id1 || id2) {
+                IOLog("[OPD2101 swr1] enum m=%u devid1=0x%08x devid2=0x%08x\n", m, id1, id2);
+            }
+        }
+    }
+
+    /* Read WCD938X_DIGITAL_CHIP_ID0..3 (0x3401..0x3404) on enumerated dev (or scan 1..11 if slaveSts != 0) */
+    uint32_t wcdId = 0u;
+    if (foundDev != 0u) {
+        uint8_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+        if (swrReadByte(g.swr2W, foundDev, 0x3401u, &c0) &&
+            swrReadByte(g.swr2W, foundDev, 0x3402u, &c1) &&
+            swrReadByte(g.swr2W, foundDev, 0x3403u, &c2) &&
+            swrReadByte(g.swr2W, foundDev, 0x3404u, &c3)) {
+            wcdId = (static_cast<uint32_t>(c0) << 24) | (static_cast<uint32_t>(c1) << 16) |
+                    (static_cast<uint32_t>(c2) << 8) | c3;
+        }
+    } else if (slaveSts != 0u) {
+        for (uint8_t dev = 1u; dev <= 11u; ++dev) {
+            uint8_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+            if (swrReadByte(g.swr2W, dev, 0x3401u, &c0) &&
+                swrReadByte(g.swr2W, dev, 0x3402u, &c1) &&
+                swrReadByte(g.swr2W, dev, 0x3403u, &c2) &&
+                swrReadByte(g.swr2W, dev, 0x3404u, &c3)) {
+                const uint32_t id = (static_cast<uint32_t>(c0) << 24) | (static_cast<uint32_t>(c1) << 16) |
+                                    (static_cast<uint32_t>(c2) << 8) | c3;
+                if (id != 0u && id != 0xFFFFFFFFu) {
+                    foundDev = dev;
+                    wcdId = id;
+                    break;
+                }
+            }
+        }
+    }
+    g.swr2DevNum = foundDev;
+    g.swr2WcdId = wcdId;
+    if (foundDev != 0u && wcdId != 0u && wcdId != 0xFFFFFFFFu) {
+        /* 1. WCD938x io_init sequence from upstream sound/soc/codecs/wcd938x.c */
+        bool ok = true;
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3103u, 0x0Eu, 0x0Eu); /* SLEEP_CTL */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3103u, 0x80u, 0x80u);
+        IOSleep(2);
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3103u, 0x40u, 0x40u);
+        IOSleep(2);
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x312Au, 0x10u, 0x00u); /* LDORXTX_CONFIG */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3029u, 0xF0u, 0x80u); /* BIAS_VBG_FINE_ADJ */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3001u, 0x80u, 0x80u); /* ANA_BIAS */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3001u, 0x40u, 0x40u);
+        IOSleep(12);
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3001u, 0x40u, 0x00u);
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x34D0u, 0x55u); /* DIGITAL_TX_REQ_FB_CTL_0..4 */
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x34D1u, 0x44u);
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x34D2u, 0x11u);
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x34D3u, 0x00u);
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x34D4u, 0x00u);
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x306Bu, 0xE0u, 0xE0u); /* MICB1_TEST_CTL_1 */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3074u, 0xE0u, 0xE0u); /* MICB4_TEST_CTL_1 */
+
+        /* 2. Enable MICBIAS1 + MICBIAS4 (WCD938X_MICB_ENABLE = 1 << 6 = 0x40) */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3022u, 0xC0u, 0x40u); /* ANA_MICB1 */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3026u, 0xC0u, 0x40u); /* ANA_MICB4 */
+        IOSleep(5);
+
+        /* 3. Enable ADC1 (TX SWR_ADC0) and ADC4 (TX SWR_ADC3) analog + digital paths */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3408u, 0x03u, 0x03u); /* ANA_TX_CLK_EN | ANA_TX_DIV2_CLK_EN */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3457u, 0x03u, 0x02u); /* FS_RATE_4P8=1, NO_NOTCH=0 */
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x300Eu, 0x8Au);       /* ANA_TX_CH1: enable + gain 10 */
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x3010u, 0x20u);       /* ANA_TX_CH3 default */
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x3011u, 0x8Au);       /* ANA_TX_CH4: enable + gain 10 */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x300Fu, 0x40u, 0x40u); /* HPF1_INIT = 1 */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3011u, 0x20u, 0x20u); /* HPF4_INIT = 1 */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3410u, 0x0Fu, 0x03u); /* TXD0 NORMAL */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3411u, 0xF0u, 0x30u); /* TXD3 NORMAL */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3409u, 0x90u, 0x90u); /* TXD0_CLK_EN | TXD3_CLK_EN */
+        IOSleep(2);
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x300Fu, 0x40u, 0x00u); /* HPF1_INIT = 0 */
+        ok &= swrUpdateBits(g.swr2W, foundDev, 0x3011u, 0x20u, 0x00u); /* HPF4_INIT = 0 */
+        ok &= swrWriteByte(g.swr2W, foundDev, 0x3405u, 0x00u);       /* SWR TX clk rate 9.6 MHz */
+
+        /* 4. Configure SoundWire Data Ports on nextBank (Master Port 2/3 <-> Slave DP1/DP2) */
+        const uint32_t curBank = rd32(g.swr2W, 0x104Cu) & 1u; /* SWRM_MCP_STATUS */
+        const uint32_t nextBank = curBank ^ 1u;
+        wr32(g.swr2W, swrmMcpFrameCtrlBank(nextBank), (1u << 3) | 7u);
+
+        struct SwrPortCfg { uint32_t mPort; uint32_t sDp; uint8_t chMask; uint8_t si; uint8_t off1; uint8_t off2; uint8_t lane; };
+        static const SwrPortCfg kTxPorts[2] = {
+            { 2u, 1u, 0x01u, 0x01u, 0x01u, 0x00u, 0x00u }, /* ADC1 (TX SWR_ADC0) */
+            { 3u, 2u, 0x02u, 0x01u, 0x00u, 0x00u, 0x01u }, /* ADC4 (TX SWR_ADC3) */
+        };
+        for (unsigned i = 0; i < 2u; ++i) {
+            const SwrPortCfg &pc = kTxPorts[i];
+            /* Master SWR2 port */
+            const uint32_t mVal = (static_cast<uint32_t>(pc.chMask) << 24) |
+                                  (static_cast<uint32_t>(pc.off2) << 16) |
+                                  (static_cast<uint32_t>(pc.off1) << 8) |
+                                  static_cast<uint32_t>(pc.si);
+            wr32(g.swr2W, swrmDpPortCtrlBank(pc.mPort, nextBank), mVal);
+            wr32(g.swr2W, swrmDpPortCtrl2Bank(pc.mPort, nextBank), pc.lane);
+            wr32(g.swr2W, swrmDpPortHCtrlBank(pc.mPort, nextBank), 0xF0u);
+            /* Slave WCD938x TX DPn (MIPI SDW 1.1) */
+            const uint16_t dpBase = static_cast<uint16_t>(0x0100u * pc.sDp);
+            const uint16_t bankBase = static_cast<uint16_t>(dpBase + (nextBank ? 0x30u : 0x20u));
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(dpBase + 0x02u), 0x00u); /* SDW_DPN_PORTCTRL */
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x00u), pc.chMask);
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x02u), pc.si);
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x03u), 0x00u);
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x04u), pc.off1);
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x05u), pc.off2);
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x06u), 0x0Fu); /* HSTART[7:4]=0, HSTOP[3:0]=0xF */
+            ok &= swrWriteByte(g.swr2W, foundDev, static_cast<uint16_t>(bankBase + 0x08u), pc.lane);
+        }
+        /* Broadcast bank switch via SDW_SCP_FRAMECTRL_B1 (0x0070) / B0 (0x0060) */
+        const uint16_t frameCtrlReg = nextBank ? 0x0070u : 0x0060u;
+        (void)swrBroadcastWrite(g.swr2W, frameCtrlReg, 0x0Fu); /* rows_idx=1(50), cols_idx=7(16) */
+        IOSleep(15);
+        const uint32_t afterBank = rd32(g.swr2W, 0x104Cu) & 1u;
+
+        uint8_t rbClk = 0u;
+        (void)swrReadByte(g.swr2W, foundDev, 0x3408u, &rbClk);
+        g.swr2AdcRc = (ok ? 0x100u : 0u) | (curBank << 9) | (afterBank << 10) | rbClk;
+        g.swr2Stage = 5;
+        IOLog("[OPD2101 swr2] AMIC+DP ready ok=%u bank=%u->%u clk=0x%02x\n",
+              ok ? 1u : 0u, curBank, afterBank, rbClk);
+    }
+    IOLog("[OPD2101 swr2] stg=%d ver=0x%08x sts=0x%08x enum=0x%08x slave=0x%08x dev=%u id=0x%08x params=0x%08x irq=0x%08x swr1_p=0x%08x swr1_i=0x%08x\n",
+          g.swr2Stage, g.swr2Ver, g.swr2CompSts, g.swr2EnumSts, slaveSts, g.swr2DevNum, g.swr2WcdId,
+          rd32(g.swr2W, kSwrmCompParams), rd32(g.swr2W, kSwrmInterruptStatus),
+          swr1Ok ? rd32(g.swr1W, kSwrmCompParams) : 0u,
+          swr1Ok ? rd32(g.swr1W, kSwrmInterruptStatus) : 0u);
 }
 
 int setupMicHardwareLocked(uint32_t dmicIdx) {
@@ -2395,9 +2865,17 @@ int setupMicHardwareLocked(uint32_t dmicIdx) {
     uint32_t tok = 0u, plen = 0u;
 
     g.micStage = 3;
-    tok = ++g.aprTokenSeq;
-    plen = j716f_q6afe_build_lpass_hw_vote(pkt, sizeof(pkt), tok, Q6_AFE_LPASS_HW_MACRO_BLOCK, "lpass");
-    rc = aprSendAndWait(pkt, plen, tok, Q6_AFE_CMDRSP_LPASS_HW_VOTE, &rsp, rspBuf, 1000u);
+    int voteTry = 0;
+    for (; voteTry < 6; ++voteTry) {
+        tok = ++g.aprTokenSeq;
+        plen = j716f_q6afe_build_lpass_hw_vote(pkt, sizeof(pkt), tok, Q6_AFE_LPASS_HW_MACRO_BLOCK, "lpass");
+        rc = aprSendAndWait(pkt, plen, tok, Q6_AFE_CMDRSP_LPASS_HW_VOTE, &rsp, rspBuf, 1000u);
+        if (rc != -22) break;
+        IOSleep(300);
+    }
+    if (voteTry > 0 || rc != 0) {
+        IOLog("[J716F audio] LPASS_HW_MACRO_BLOCK vote tries=%d rc=%d\n", voteTry + 1, rc);
+    }
     if (rc != 0) { g.micErr = rc; return rc; }
     {
         J716fAfeVoteRsp vr = {};
@@ -2442,6 +2920,20 @@ int setupMicHardwareLocked(uint32_t dmicIdx) {
         return -5;
     }
 
+    /* Best-effort enable RX_CORE_CLK (0x30E) and RX_NPL_CLK (0x30F) for split-codec WCD938x */
+    static const uint32_t kRxClks[2] = { 0x30Eu, 0x30Fu };
+    static const uint32_t kRxFreqs[3] = { 22579200u, 19200000u, 9600000u };
+    for (unsigned i = 0; i < 2u; ++i) {
+        for (unsigned f = 0; f < 3u; ++f) {
+            tok = ++g.aprTokenSeq;
+            plen = j716f_q6afe_build_clock_set(pkt, sizeof(pkt), tok, 0u, kRxClks[i], kRxFreqs[f], 1u);
+            if (aprSendAndWait(pkt, plen, tok, Q6_APR_BASIC_RSP_RESULT, &rsp, rspBuf, 1000u) == 0) {
+                g.rxClkMask |= (1u << (i * 4u + f));
+                break;
+            }
+        }
+    }
+
     /* 4. Map LPI TLMM (0x033C0000), VA Macro (0x03370000), and TX Macro (0x03220000) */
     g.micStage = 6;
     if (!mapWindow(g.lpiTlmmW, J716F_LPASS_LPI_TLMM_PHYS, J716F_LPASS_LPI_TLMM_SIZE) ||
@@ -2477,11 +2969,19 @@ int setupMicHardwareLocked(uint32_t dmicIdx) {
     wr32(g.vaMacroW, 0x0084u, (rd32(g.vaMacroW, 0x0084u) & ~0xFu) | dmicCtl); /* DMIC0/1 clk */
     wr32(g.vaMacroW, 0x0088u, (rd32(g.vaMacroW, 0x0088u) & ~0xFu) | dmicCtl); /* DMIC2/3 clk */
 
-    /* 7. Enable Bolero TX macro MCLK + FS counter & select DMIC on DEC2 */
+    /* 7. Probe OPD2101 WCD938x SoundWire TX Master (swr2 @ 0x03230000) first so selectBoleroDmicLocked
+     *    routes DEC2 to SWR_MIC (AMIC1/4) when WCD938x is online. */
+    probeOpd2101Wcd938xSwr2Locked();
+
+    /* 8. Enable Bolero TX macro MCLK + FS counter + SWR AMIC clocks & select mic on DEC2 */
     g.micStage = 9;
     wr32(g.txMacroW, 0x0090u, rd32(g.txMacroW, 0x0090u) | 0x01u); /* FREQ_MCLK = 9.6 MHz */
     wr32(g.txMacroW, 0x0000u, rd32(g.txMacroW, 0x0000u) | 0x01u); /* MCLK_CONTROL_EN */
     wr32(g.txMacroW, 0x0004u, rd32(g.txMacroW, 0x0004u) | 0x01u); /* FS_CNT_EN */
+    if (g.swr2DevNum != 0u && g.swr2WcdId != 0u) {
+        wr32(g.txMacroW, 0x00D0u, 0x00u); /* CDC_TX_TOP_CSR_SWR_AMIC0_CTL = DIV2 */
+        wr32(g.txMacroW, 0x00D4u, 0x00u); /* CDC_TX_TOP_CSR_SWR_AMIC1_CTL = DIV2 */
+    }
     selectBoleroDmicLocked(dmicIdx);
 
     g.micHwReady = true;
@@ -3542,7 +4042,7 @@ void j716f_adsp_snapshot(char *out, size_t cap) {
         out, cap,
         "[usb] ADSP: stg=%d err=%d smem=0x%x smp2p=%d qmp=0x%08x rsc=0x%08x ipcc_irq=%u boot=%ums\r\n"
         "[usb] ADSP_FW: mounted=%u lba=%llu blks=%llu pieces=%u joined=%uKiB scm=(%lld,0x%llx) apr=%u rx=%u tx=%u wd=%u\r\n"
-        "[usb] AUDIO_I2C: rdy=%u dma=%u fw=0x%08x if=0x%x smmu=(%d/%d) amps=%u/%u\r\n",
+        "[usb] AUDIO_I2C: rdy=%u dma=%u fw=0x%08x if=0x%x smmu=(%d/%d) cs35l41=%u/%u (opd2101 uses 4xTFA9874)\r\n",
         g.stage, g.lastErr, g.smemBits, g.smp2pSlaveBits, g.qmpRaw, g.rscDrvId, g.ipccIrqs, g.bootMs,
         g.modemMounted ? 1u : 0u,
         static_cast<unsigned long long>(g.modemLba),
@@ -3602,6 +4102,16 @@ void j716f_adsp_snapshot(char *out, size_t cap) {
             g.micTestMin, g.micTestMax,
             g.capRunning ? 1u : 0u, g.capStarts, g.capStops,
             static_cast<unsigned long long>(g.capDone), g.capResyncs, g.capLastErr);
+    }
+    if (g.swr2Stage && static_cast<size_t>(pos) + 240u < cap) {
+        pos += snprintf(
+            out + pos, cap - static_cast<size_t>(pos),
+            "[usb] SWR2: stg=%d err=%d ver=0x%08x sts=0x%08x enum=0x%08x dev=%u wcd=0x%08x adc=%u s4a=%d bob=%d slave=0x%08x swr1=0x%08x/0x%08x/0x%08x/0x%08x rxclk=0x%x mctl=0x%08x\r\n",
+            g.swr2Stage, g.swr2Err, g.swr2Ver, g.swr2CompSts, g.swr2EnumSts,
+            g.swr2DevNum, g.swr2WcdId, g.swr2AdcRc,
+            g.swr2S4aRc, g.swr2BobRc, g.swr2SlaveSts,
+            g.swr1Ver, g.swr1Sts, g.swr1Enum, g.swr1Slave,
+            g.rxClkMask, g.macroCtlDiag);
     }
     if (g.crashText[0] && static_cast<size_t>(pos) + 96u < cap) {
         snprintf(out + pos, cap - static_cast<size_t>(pos), "[usb] ADSP_CRASH: %s\r\n", g.crashText);

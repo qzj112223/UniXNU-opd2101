@@ -34,6 +34,7 @@ extern "C" bool native_gop_gpu_offer(IOService *presenter, void *display,
 extern "C" void native_gop_presenter_set_source(IOService *presenter, IOService *nub);
 extern "C" void opd2101_keystore_probe(void);
 extern "C" void j716f_usb_debug_probe(void);
+extern "C" void j716f_native_usb_probe(void) __attribute__((weak_import));
 extern "C" void j716f_cpufreq_probe(void);
 extern "C" void j716f_hid_input_probe(void);
 extern "C" void j716f_buttons_probe(void);
@@ -44,6 +45,17 @@ extern "C" void opd2101_pcie_start(void);
 extern "C" void alioth_pcie_init(void);
 extern "C" void j716f_audio_probe(void);
 extern "C" void j716f_wcn_probe(void);
+extern "C" void j716f_slpi_probe(void) __attribute__((weak_import));
+extern "C" void opd2101_venus_probe(void) __attribute__((weak_import));
+extern "C" void opd2101_venus_autostart(void) __attribute__((weak_import));
+extern "C" void opd2101_cam_probe(void) __attribute__((weak_import));
+extern "C" void opd2101_thermal_probe(void) __attribute__((weak_import));
+extern "C" void opd2101_als_hid_start(void) __attribute__((weak_import));
+extern "C" void opd2101_vt_paravirt_static_init(void) __asm__("__GLOBAL__sub_I_VtParavirt.cpp") __attribute__((weak_import));
+extern "C" int vt_paravirt_attach(void) __attribute__((weak_import));
+extern "C" void j716f_sleep_probe(void) __attribute__((weak_import));
+extern "C" void j716f_rtc_probe(void) __attribute__((weak_import));
+extern "C" void j716f_power_control_install(void) __attribute__((weak_import));
 extern "C" void j716f_battery_probe(void);
 extern "C" void j716f_gpu_probe(void);
 extern "C" void j716f_dpu_probe(void);
@@ -360,6 +372,7 @@ void native_legacy_display_late_probe(void) {
   j716f_hid_input_probe();
   j716f_buttons_probe();
   j716f_usb_debug_probe();
+  if (&j716f_native_usb_probe) j716f_native_usb_probe();
   j716f_cpufreq_probe();
   opd2101_touch_start();
   opd2101_backlight_start();
@@ -367,8 +380,20 @@ void native_legacy_display_late_probe(void) {
   opd2101_pcie_start();
   alioth_pcie_init();
   j716f_audio_probe();
+  if (&j716f_slpi_probe) j716f_slpi_probe();
+  if (&opd2101_thermal_probe) opd2101_thermal_probe();
+  if (&opd2101_als_hid_start) opd2101_als_hid_start();
+  if (&opd2101_venus_autostart) opd2101_venus_autostart();
+  if (&opd2101_cam_probe) opd2101_cam_probe();
+  // Triggered on demand via COM5 (video.pas / vt.start)
+  // if (&opd2101_venus_probe) opd2101_venus_probe();
+  // if (&opd2101_vt_paravirt_static_init) opd2101_vt_paravirt_static_init();
+  // if (&vt_paravirt_attach) vt_paravirt_attach();
   j716f_wcn_probe();
   j716f_battery_probe();
+  if (&j716f_sleep_probe) j716f_sleep_probe();
+  if (&j716f_rtc_probe) j716f_rtc_probe();
+  if (&j716f_power_control_install) j716f_power_control_install();
   j716f_gpu_probe();
   j716f_dpu_probe();
 

@@ -16,16 +16,40 @@
 // and BL_BRT_MSB (0x05); BL_EN (0x08) bit 6 is the WLED enable (mainline
 // drivers/video/backlight/ktz8866.c).
 //
+// Exposed as an IOService impersonating AppleARMBacklight so iPadOS 17.7.11
+// CoreBrightness / backboardd drives lock-screen blanking (level=0 clears
+// BL_EN bit 6) and the Control Center brightness slider over a single
+// IOWorkLoop.
+//
 // Boot-arg opd2101-backlight=0 disables; absent or any other value enables.
+// Optional kill-switch: backlight-control=0 skips AppleARMBacklight impersonation.
 #include "GeniI2c.h"
 
+#include <IOKit/IODeviceMemory.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
-#include <kern/thread.h>
+#include <IOKit/IOPlatformExpert.h>
+#include <IOKit/IOService.h>
+#include <IOKit/IOTimerEventSource.h>
+#include <IOKit/IOWorkLoop.h>
+#include <kern/clock.h>
+#include <libkern/OSKextLib.h>
+#include <libkern/c++/OSBoolean.h>
+#include <libkern/c++/OSCollectionIterator.h>
+#include <libkern/c++/OSData.h>
+#include <libkern/c++/OSDictionary.h>
+#include <libkern/c++/OSNumber.h>
 #include <libkern/c++/OSSharedPtr.h>
+#include <libkern/c++/OSSymbol.h>
+#include <mach/kmod.h>
 #include <pexpert/pexpert.h>
 #include <stdint.h>
 #include <string.h>
+
+extern "C" {
+extern kmod_info_t g_kernel_kmod_info;
+void opd2101_backlight_static_init(void) __asm__("__GLOBAL__sub_I_Opd2101Backlight.cpp");
+}
 
 namespace {
 
@@ -68,14 +92,22 @@ constexpr uint8_t kAddr = 0x11;
 constexpr uint8_t kRegDeviceId = 0x01, kRegBrtLsb = 0x04, kRegBrtMsb = 0x05, kRegBlEn = 0x08;
 constexpr uint8_t kBlEnBit = 0x40;
 
-// Centre point for the 11-bit level; the boot loader leaves the panel at some
-// level we do not know until we read it back.
-constexpr unsigned kDefaultLevel = 1023;
+constexpr uint32_t kMaxLevel = 2047u;
+constexpr uint32_t kDefaultLevel = 1023u;
+constexpr uint32_t kStepMs = 16u;
+constexpr uint32_t kMaxFadeMs = 5000u;
 
 unsigned gStage, gLevel, gBlEn, gRegDeviceId, gRegCfg1, gRegCfg2;
 unsigned gReads, gWrites, gErrors, gLastError;
 unsigned gClockVotes, gClockCfg, gSclCounters;
 unsigned gStarted;
+unsigned gImpersonated, gPropReqs, gGoal, gFadeMs, gOverrides;
+unsigned gPreSleepLevel = 0u;
+
+volatile uint64_t gRequest = 0ULL;
+IOTimerEventSource *volatile gRequestTimer = nullptr;
+char gBlTrace[16][128] = {};
+volatile uint32_t gBlTraceCount = 0u;
 
 void store(unsigned &v, unsigned x) { __atomic_store_n(&v, x, __ATOMIC_RELAXED); }
 void increment(unsigned &v) { __atomic_add_fetch(&v, 1, __ATOMIC_RELAXED); }
@@ -90,7 +122,6 @@ inline bool clocksReady(uint32_t votes, uint32_t master, uint32_t slave, uint32_
 }
 
 constexpr uint32_t kXoDivMask = 0x371f; // mode, source selector, half-integer divider
-constexpr unsigned kXo = 19200000;
 
 struct Controller {
     Mmio se, vote, clocks, pins;
@@ -226,7 +257,7 @@ struct Controller {
 
     bool setLevel(unsigned level)
     {
-        if (level > 2047u) level = 2047u;
+        if (level > kMaxLevel) level = kMaxLevel;
         uint8_t en = static_cast<uint8_t>(gBlEn);
         if (level) en |= kBlEnBit; else en &= static_cast<uint8_t>(~kBlEnBit);
         if (en != static_cast<uint8_t>(gBlEn)) {
@@ -249,79 +280,377 @@ bool applyLevel(unsigned level)
     return c->setLevel(level);
 }
 
-void backlightThread(void *, wait_result_t)
+uint32_t clampLevel(int32_t value)
 {
-    IOSleep(300);
-    static Controller c;
-    gController = &c;
-
-    if (!c.se.map(kSeBase, kSeSize) || !c.vote.map(kGccVoteBase, 0x1000) ||
-        !c.clocks.map(kGccClockBase, 0x1000) || !c.pins.map(kPin12Base, 0x2000)) {
-        store(gStage, 1); // mapping failed
-        IOLog("OPD2101 bl: mmio map failed\n");
-        goto done;
-    }
-    store(gStage, 2);
-    if (!c.enableClocks()) IOLog("OPD2101 bl: clock votes not ready votes=%08x\n", load(gClockVotes));
-    if (!c.configureClock()) IOLog("OPD2101 bl: rcg not at XO/1\n");
-    store(gStage, 3);
-    c.configurePins();
-    store(gStage, 4);
-    if (!c.prepareI2c()) goto done_restore;
-    store(gStage, 5);
-
-    {
-        uint8_t id = 0, cfg1 = 0, cfg2 = 0, lsb = 0, msb = 0, en = 0;
-        const bool ok = c.read8(kRegDeviceId, id) && c.read8(0x02, cfg1) && c.read8(0x03, cfg2) &&
-                        c.read8(kRegBrtLsb, lsb) && c.read8(kRegBrtMsb, msb) && c.read8(kRegBlEn, en);
-        IOLog("OPD2101 bl: id=%02x cfg1=%02x cfg2=%02x brt=%u en=%02x ok=%d\n", id, cfg1, cfg2,
-              (unsigned(msb) << 3) | (lsb & 7u), en, ok ? 1 : 0);
-        store(gRegDeviceId, id);
-        store(gRegCfg1, cfg1);
-        store(gRegCfg2, cfg2);
-        if (!ok) goto done_restore;
-        store(gBlEn, en);
-        store(gLevel, (unsigned(msb) << 3) | (lsb & 7u));
-        store(gStage, 6);
-        // Prove the write path with a no-op level (read value written back).
-        if (c.setLevel(load(gLevel))) store(gStage, 7);
-    }
-
-    return;
-done_restore:
-    c.restorePins();
-    c.restoreClock();
-done:
-    thread_terminate(current_thread());
+    if (value < 0) return 0u;
+    if (static_cast<uint32_t>(value) > kMaxLevel) return kMaxLevel;
+    return static_cast<uint32_t>(value);
 }
 
 } // namespace
+
+class Opd2101Backlight : public IOService {
+    OSDeclareDefaultStructors(Opd2101Backlight)
+
+    IOWorkLoop *loop = nullptr;
+    IOTimerEventSource *initTimer = nullptr;
+    IOTimerEventSource *fadeTimer = nullptr;
+    IOTimerEventSource *requestTimer = nullptr;
+    uint32_t level = kDefaultLevel;
+    uint32_t from = kDefaultLevel;
+    uint32_t to = kDefaultLevel;
+    uint64_t fadeStart = 0;
+    uint64_t fadePeriod = 0;
+    bool hasPendingGoal = false;
+    uint32_t pendingGoal = kDefaultLevel;
+    uint32_t pendingMs = 0u;
+    bool pendingForce = false;
+
+    static inline const OSMetaClass *gAppleClass = nullptr;
+    static const OSMetaClass *appleMetaClass(const OSMetaClassBase *) { return gAppleClass; }
+
+    static uint64_t now() { return mach_absolute_time(); }
+
+    void publishLevel(uint32_t value)
+    {
+        // iPadOS 17.7.11 CoreBrightness reads IODisplayParameters.brightness {min, max, value}
+        // and sends {brightness, FadePeriod (16.16 s)} via setProperties. Do NOT publish
+        // BrightnessMilliNits / backlight-marketing-table on iPadOS 17.
+        OSDictionary *brightness = OSDictionary::withCapacity(3);
+        OSDictionary *parameters = OSDictionary::withCapacity(1);
+        OSNumber *min = OSNumber::withNumber(0ULL, 32);
+        OSNumber *max = OSNumber::withNumber(static_cast<unsigned long long>(kMaxLevel), 32);
+        OSNumber *current = OSNumber::withNumber(value, 32);
+        if (brightness && parameters && min && max && current) {
+            brightness->setObject("min", min);
+            brightness->setObject("max", max);
+            brightness->setObject("value", current);
+            parameters->setObject("brightness", brightness);
+            setProperty("IODisplayParameters", parameters);
+        }
+        OSSafeReleaseNULL(min);
+        OSSafeReleaseNULL(max);
+        OSSafeReleaseNULL(current);
+        OSSafeReleaseNULL(brightness);
+        OSSafeReleaseNULL(parameters);
+    }
+
+    // Impersonate AppleARMBacklight (slot 7 getMetaClass on arm64 iPadOS 17.7.11)
+    // so CoreBrightness's CBDisplayContaineriOS recognizes the built-in display
+    // backlight. Opd2101Backlight adds no new virtual methods, so copying 176
+    // slots covers the full IOService vtable safely.
+    bool impersonate()
+    {
+        enum { kSlots = 176, kGetMetaClass = 7 };
+        const OSSymbol *name = OSSymbol::withCString("AppleARMBacklight");
+        gAppleClass = name ? OSMetaClass::getMetaClassWithName(name) : nullptr;
+        OSSafeReleaseNULL(name);
+        if (!gAppleClass) return false;
+        uintptr_t *copy = static_cast<uintptr_t *>(IOMalloc(kSlots * sizeof(uintptr_t)));
+        if (!copy) return false;
+        memcpy(copy, *reinterpret_cast<uintptr_t **>(this), kSlots * sizeof(uintptr_t));
+        copy[kGetMetaClass] = reinterpret_cast<uintptr_t>(&appleMetaClass);
+        __asm__ volatile("dmb ish" ::: "memory");
+        *reinterpret_cast<uintptr_t **>(this) = copy;
+        return true;
+    }
+
+    static void fadeStep(OSObject *owner, IOTimerEventSource *sender)
+    {
+        Opd2101Backlight *self = static_cast<Opd2101Backlight *>(owner);
+        if (!self) return;
+        const uint64_t elapsed = now() - self->fadeStart;
+        uint32_t next = self->to;
+        if (elapsed < self->fadePeriod && self->fadePeriod != 0ULL) {
+            const int64_t delta = static_cast<int64_t>(self->to) - static_cast<int64_t>(self->from);
+            next = static_cast<uint32_t>(
+                static_cast<int64_t>(self->from) +
+                (delta * static_cast<int64_t>(elapsed)) / static_cast<int64_t>(self->fadePeriod));
+        }
+        if (next != self->level || next == self->to) {
+            applyLevel(next);
+            self->level = next;
+        }
+        if (next != self->to) {
+            sender->setTimeoutMS(kStepMs);
+        }
+    }
+
+    void beginFade(uint32_t goal, uint32_t milliseconds, bool forceWrite)
+    {
+        if (load(gStage) < 7) {
+            hasPendingGoal = true;
+            pendingGoal = goal;
+            pendingMs = milliseconds;
+            pendingForce = forceWrite;
+            return;
+        }
+        fadeTimer->cancelTimeout();
+        from = level;
+        to = goal;
+        fadeStart = now();
+        nanoseconds_to_absolutetime(static_cast<uint64_t>(milliseconds) * NSEC_PER_MSEC, &fadePeriod);
+        if (milliseconds == 0u && forceWrite) {
+            applyLevel(goal);
+            level = goal;
+            return;
+        }
+        fadeStep(this, fadeTimer);
+    }
+
+    static void requestFired(OSObject *owner, IOTimerEventSource *)
+    {
+        Opd2101Backlight *self = static_cast<Opd2101Backlight *>(owner);
+        if (!self) return;
+        const uint64_t req = __atomic_exchange_n(&gRequest, 0ULL, __ATOMIC_ACQUIRE);
+        if (req >> 63) {
+            const bool force = ((req >> 62) & 1ULL) != 0ULL;
+            const uint32_t goal = static_cast<uint32_t>((req >> 16) & 0xFFFFu);
+            const uint32_t ms = static_cast<uint32_t>(req & 0xFFFFu);
+            self->beginFade(goal, ms, force);
+        }
+    }
+
+    static void initFired(OSObject *owner, IOTimerEventSource *)
+    {
+        Opd2101Backlight *self = static_cast<Opd2101Backlight *>(owner);
+        if (!self) return;
+
+        static Controller c;
+        gController = &c;
+
+        if (!c.se.map(kSeBase, kSeSize) || !c.vote.map(kGccVoteBase, 0x1000) ||
+            !c.clocks.map(kGccClockBase, 0x1000) || !c.pins.map(kPin12Base, 0x2000)) {
+            store(gStage, 1); // mapping failed
+            IOLog("OPD2101 bl: mmio map failed\n");
+            return;
+        }
+        store(gStage, 2);
+        if (!c.enableClocks()) IOLog("OPD2101 bl: clock votes not ready votes=%08x\n", load(gClockVotes));
+        if (!c.configureClock()) IOLog("OPD2101 bl: rcg not at XO/1\n");
+        store(gStage, 3);
+        c.configurePins();
+        store(gStage, 4);
+        if (!c.prepareI2c()) {
+            c.restorePins();
+            c.restoreClock();
+            return;
+        }
+        store(gStage, 5);
+
+        uint8_t id = 0, cfg1 = 0, cfg2 = 0, lsb = 0, msb = 0, en = 0;
+        const bool ok = c.read8(kRegDeviceId, id) && c.read8(0x02, cfg1) && c.read8(0x03, cfg2) &&
+                        c.read8(kRegBrtLsb, lsb) && c.read8(kRegBrtMsb, msb) && c.read8(kRegBlEn, en);
+        const unsigned hwLevel = (unsigned(msb) << 3) | (lsb & 7u);
+        IOLog("OPD2101 bl: id=%02x cfg1=%02x cfg2=%02x brt=%u en=%02x ok=%d\n",
+              id, cfg1, cfg2, hwLevel, en, ok ? 1 : 0);
+        store(gRegDeviceId, id);
+        store(gRegCfg1, cfg1);
+        store(gRegCfg2, cfg2);
+        if (!ok) {
+            c.restorePins();
+            c.restoreClock();
+            return;
+        }
+        store(gBlEn, en);
+        store(gLevel, hwLevel);
+        store(gStage, 6);
+
+        if (!self->hasPendingGoal) {
+            self->level = self->from = self->to = hwLevel;
+            if (c.setLevel(hwLevel)) store(gStage, 7);
+            self->publishLevel(hwLevel);
+        } else {
+            self->level = hwLevel;
+            store(gStage, 7);
+            const uint32_t pGoal = self->pendingGoal;
+            const uint32_t pMs = self->pendingMs;
+            const bool pForce = self->pendingForce;
+            self->hasPendingGoal = false;
+            self->beginFade(pGoal, pMs, pForce);
+        }
+    }
+
+public:
+    bool startBacklight()
+    {
+        loop = IOWorkLoop::workLoop();
+        initTimer = IOTimerEventSource::timerEventSource(this, &Opd2101Backlight::initFired);
+        fadeTimer = IOTimerEventSource::timerEventSource(this, &Opd2101Backlight::fadeStep);
+        requestTimer = IOTimerEventSource::timerEventSource(this, &Opd2101Backlight::requestFired);
+        if (!loop || !initTimer || !fadeTimer || !requestTimer) return false;
+        if (loop->addEventSource(initTimer) || loop->addEventSource(fadeTimer) ||
+            loop->addEventSource(requestTimer)) {
+            return false;
+        }
+
+        __atomic_store_n(&gRequestTimer, requestTimer, __ATOMIC_RELEASE);
+
+        uint32_t control = 1u;
+        PE_parse_boot_argn("backlight-control", &control, sizeof(control));
+        const bool impersonated = (control == 1u) && impersonate();
+        if (impersonated) {
+            setProperty("NativeSandboxGrantProcess", "backboardd");
+            setProperty("backlight-control", true);
+        }
+        store(gImpersonated, impersonated ? 1u : 0u);
+
+        publishLevel(level);
+        registerService();
+        initTimer->setTimeoutMS(300);
+        return true;
+    }
+
+    IOReturn setProperties(OSObject *properties) override
+    {
+        OSDictionary *dict = OSDynamicCast(OSDictionary, properties);
+        if (!dict) return kIOReturnBadArgument;
+
+        const uint32_t seq = __atomic_fetch_add(&gBlTraceCount, 1u, __ATOMIC_RELAXED);
+        if (seq < 16u) {
+            uint64_t ns = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+            char *line = gBlTrace[seq];
+            size_t pos = 0;
+            int n = snprintf(line, sizeof(gBlTrace[seq]), "t=%llums",
+                             static_cast<unsigned long long>(ns / 1000000ULL));
+            if (n > 0) pos = static_cast<size_t>(n);
+            OSCollectionIterator *it = OSCollectionIterator::withCollection(dict);
+            if (it) {
+                while (const OSSymbol *k = OSDynamicCast(OSSymbol, it->getNextObject())) {
+                    const OSObject *v = dict->getObject(k);
+                    if (const OSNumber *num = OSDynamicCast(OSNumber, v)) {
+                        n = snprintf(line + pos, sizeof(gBlTrace[seq]) - pos, " %s=%llu(0x%llx)",
+                                     k->getCStringNoCopy(),
+                                     static_cast<unsigned long long>(num->unsigned64BitValue()),
+                                     static_cast<unsigned long long>(num->unsigned64BitValue()));
+                    } else if (const OSBoolean *b = OSDynamicCast(OSBoolean, v)) {
+                        n = snprintf(line + pos, sizeof(gBlTrace[seq]) - pos, " %s=%s",
+                                     k->getCStringNoCopy(), b->isTrue() ? "true" : "false");
+                    } else {
+                        n = snprintf(line + pos, sizeof(gBlTrace[seq]) - pos, " %s=<%s>",
+                                     k->getCStringNoCopy(),
+                                     v && v->getMetaClass() ? v->getMetaClass()->getClassName() : "?");
+                    }
+                    if (n > 0) pos = (pos + static_cast<size_t>(n) < sizeof(gBlTrace[seq]))
+                                         ? (pos + static_cast<size_t>(n))
+                                         : (sizeof(gBlTrace[seq]) - 1u);
+                }
+                it->release();
+            }
+            IOLog("[OPD2101 bl] prop#%u %s\n", seq, line);
+        }
+
+        // Ignore brightness-nits sidecar writes; only honor level-mode {brightness, FadePeriod}.
+        uint32_t goal = 0u;
+        uint64_t milliseconds = 0ULL;
+        if (OSNumber *brightness = OSDynamicCast(OSNumber, dict->getObject("brightness"))) {
+            OSNumber *fadePeriodProp = OSDynamicCast(OSNumber, dict->getObject("FadePeriod"));
+            goal = clampLevel(static_cast<int32_t>(brightness->unsigned32BitValue()));
+            milliseconds = fadePeriodProp
+                ? ((static_cast<uint64_t>(fadePeriodProp->unsigned32BitValue()) * 1000ULL) >> 16)
+                : 0ULL;
+            if (milliseconds > kMaxFadeMs) milliseconds = kMaxFadeMs;
+        } else {
+            return kIOReturnSuccess;
+        }
+
+        increment(gPropReqs);
+        store(gGoal, goal);
+        store(gFadeMs, static_cast<unsigned>(milliseconds));
+
+        // Non-blocking handoff to work loop (never runAction here to avoid backboardd deadlock).
+        __atomic_store_n(&gRequest,
+                         (1ULL << 63) | (static_cast<uint64_t>(goal) << 16) | milliseconds,
+                         __ATOMIC_RELEASE);
+        requestTimer->setTimeoutUS(1);
+        publishLevel(goal);
+        return kIOReturnSuccess;
+    }
+};
+
+OSDefineMetaClassAndStructors(Opd2101Backlight, IOService)
 
 extern "C" void opd2101_backlight_start()
 {
     unsigned enabled = 1;
     if (PE_parse_boot_argn("opd2101-backlight", &enabled, sizeof(enabled)) && enabled == 0) return;
     if (__atomic_exchange_n(&gStarted, 1u, __ATOMIC_RELAXED)) return;
-    thread_t thread;
-    if (kernel_thread_start(backlightThread, nullptr, &thread) == KERN_SUCCESS) thread_deallocate(thread);
-    else IOLog("OPD2101 bl: could not start thread\n");
+
+    void *handle = OSMetaClass::preModLoad(g_kernel_kmod_info.name);
+    if (!handle) {
+        IOLog("OPD2101 bl: preModLoad failed\n");
+        return;
+    }
+    opd2101_backlight_static_init();
+    const OSReturn metaRc = OSMetaClass::postModLoad(handle);
+    if (metaRc != kOSReturnSuccess) {
+        IOLog("OPD2101 bl: postModLoad failed rc=%d\n", static_cast<int>(metaRc));
+        return;
+    }
+
+    Opd2101Backlight *bl = OSTypeAlloc(Opd2101Backlight);
+    if (!bl || !bl->init() || !bl->attach(IOService::getPlatform()) || !bl->startBacklight()) {
+        if (bl) bl->release();
+        IOLog("OPD2101 bl: service start failed\n");
+        return;
+    }
+    bl->release();
+    IOLog("OPD2101 bl: published imp=%u\n", load(gImpersonated));
 }
 
 // --- Diagnostics consumed by the USB console (package/usb) -------------------
 extern "C" void j716f_backlight_snapshot(char *out, size_t cap)
 {
     if (!out || !cap) return;
-    snprintf(out, cap,
-             "[usb] BACKLIGHT: stage=%u level=%u(en=%02x) id=%02x cfg1=%02x cfg2=%02x reads=%u writes=%u errors=%u last=%u "
+    int n = snprintf(out, cap,
+             "[usb] BACKLIGHT: stage=%u imp=%u level=%u(en=%02x) goal=%u fade=%ums req=%u ovr=%u "
+             "id=%02x cfg1=%02x cfg2=%02x reads=%u writes=%u errors=%u last=%u "
              "votes=%08x clkcfg=%08x scl=%08x\r\n",
-             load(gStage), load(gLevel), load(gBlEn), load(gRegDeviceId), load(gRegCfg1), load(gRegCfg2),
-             load(gReads), load(gWrites), load(gErrors), load(gLastError), load(gClockVotes), load(gClockCfg),
-             load(gSclCounters));
+             load(gStage), load(gImpersonated), load(gLevel), load(gBlEn),
+             load(gGoal), load(gFadeMs), load(gPropReqs), load(gOverrides),
+             load(gRegDeviceId), load(gRegCfg1), load(gRegCfg2),
+             load(gReads), load(gWrites), load(gErrors), load(gLastError),
+             load(gClockVotes), load(gClockCfg), load(gSclCounters));
+    size_t pos = (n > 0 && static_cast<size_t>(n) < cap) ? static_cast<size_t>(n) : 0;
+    const uint32_t total = __atomic_load_n(&gBlTraceCount, __ATOMIC_ACQUIRE);
+    const uint32_t shown = total < 16u ? total : 16u;
+    for (uint32_t i = 0; i < shown && pos + 4u < cap; ++i) {
+        n = snprintf(out + pos, cap - pos, "[usb] BL_PROP[%u]: %s\r\n", i, gBlTrace[i]);
+        if (n > 0) pos = (pos + static_cast<size_t>(n) < cap) ? (pos + static_cast<size_t>(n)) : (cap - 1u);
+    }
 }
 
 extern "C" int j716f_backlight_set_override(uint32_t level, int lpm_override)
 {
     (void)lpm_override;
-    if (load(gStage) < 7) return -1;
-    return applyLevel(level) ? 0 : -2;
+    const uint32_t clamped = level > kMaxLevel ? kMaxLevel : level;
+    store(gGoal, clamped);
+    store(gFadeMs, 0u);
+    increment(gOverrides);
+    __atomic_store_n(&gRequest,
+                     (1ULL << 63) | (1ULL << 62) | (static_cast<uint64_t>(clamped) << 16),
+                     __ATOMIC_RELEASE);
+    IOTimerEventSource *timer = __atomic_load_n(&gRequestTimer, __ATOMIC_ACQUIRE);
+    if (!timer) return -1;
+    timer->setTimeoutUS(1);
+    return 0;
+}
+
+extern "C" void opd2101_backlight_on_sleep(void)
+{
+    const unsigned cur = load(gLevel);
+    if (cur > 0u) {
+        store(gPreSleepLevel, cur);
+        (void)j716f_backlight_set_override(0u, 0);
+    }
+}
+
+extern "C" void opd2101_backlight_on_wake(void)
+{
+    const unsigned prev = load(gPreSleepLevel);
+    if (prev > 0u && load(gLevel) == 0u) {
+        (void)j716f_backlight_set_override(prev, 0);
+        store(gPreSleepLevel, 0u);
+    }
 }

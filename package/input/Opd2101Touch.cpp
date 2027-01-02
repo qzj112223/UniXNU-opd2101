@@ -29,6 +29,10 @@ extern "C" {
 extern volatile uint32_t native_touch_seq, native_touch_count;
 extern volatile int native_touch_xs[12], native_touch_ys[12], native_touch_ids[12];
 extern void native_touch_published(void);
+extern volatile uint32_t native_pen_seq;
+extern volatile uint32_t native_pen_x, native_pen_y, native_pen_pressure, native_pen_flags;
+extern volatile int32_t native_pen_tilt_x, native_pen_tilt_y;
+extern void native_pen_published(void);
 // Diagnostic globals read by the USB console `touch` command (weak in Opd2101UsbStubs.cpp).
 extern volatile uint32_t native_touch_stage, native_touch_stroke_count;
 }
@@ -97,6 +101,29 @@ void opd_touch_publish(const Opd2101TouchFrame &frame)
     native_touch_published();
 }
 
+void opd_pen_publish(const Opd2101PenState &pen)
+{
+    const uint32_t hx = static_cast<uint32_t>(pen.x) * 32767u / (kOpdPenMaxX - 1u);
+    const uint32_t hy = static_cast<uint32_t>(pen.y) * 32767u / (kOpdPenMaxY - 1u);
+    uint32_t flags = 0u;
+    if (pen.tipDown) flags |= 1u << 0;
+    if (pen.buttons & 1u) flags |= 1u << 1;
+    if (pen.buttons & 2u) flags |= 1u << 2;
+    if (pen.inRange) flags |= 1u << 4;
+    native_pen_seq = native_pen_seq + 1U;
+    __asm__ volatile("dmb ish" ::: "memory");
+    native_pen_x = hx;
+    native_pen_y = hy;
+    native_pen_pressure = pen.pressure;
+    native_pen_tilt_x = pen.tiltX;
+    native_pen_tilt_y = pen.tiltY;
+    native_pen_flags = flags;
+    __asm__ volatile("dmb ish" ::: "memory");
+    native_pen_seq = native_pen_seq + 1U;
+    __asm__ volatile("dmb ish" ::: "memory");
+    native_pen_published();
+}
+
 // GCC Kona offsets from MiCode gcc-kona.c. The vote register is shared; add
 // only this controller's clock votes and never reset the whole wrapper.
 constexpr unsigned kVote = 0x10;
@@ -110,7 +137,7 @@ constexpr unsigned kIrqControl = 0, kIrqConfig = 8, kIrqStatus = 0xc;
 constexpr unsigned kIrqGpioInputMask = (0xfu << 2) | (1u << 9);
 constexpr unsigned kIrqConfigMask = 0x1f, kIrqRawRising = 0x16;
 
-unsigned stage, reads, bad, down, moves, lifts, hidReports, transferErrors;
+unsigned stage, reads, bad, down, moves, lifts, hidReports, penReports, transferErrors;
 unsigned clkVotes, clkMaster, clkSlave, clkEngine;
 unsigned seFirmware, seInterface, seStatus, seFifo;
 unsigned irqEdges, badHead, badTail, badKind;
@@ -425,6 +452,14 @@ struct Controller {
                     IOLog("OPD_TOUCH: id=%u %s x=%u y=%u\n", i + 1, point.active ? "down" : "up",
                           point.active ? point.x : old.x, point.active ? point.y : old.y);
             }
+            const auto &op = last.pen, &np = frame.pen;
+            if ((np.inRange || op.inRange) &&
+                (np.inRange != op.inRange || np.tipDown != op.tipDown ||
+                 np.x != op.x || np.y != op.y || np.pressure != op.pressure ||
+                 np.tiltX != op.tiltX || np.tiltY != op.tiltY || np.buttons != op.buttons)) {
+                opd_pen_publish(np);
+                increment(penReports);
+            }
             last = frame;
             (void)changed;
             if (changed || active) { opd_touch_publish(frame); increment(hidReports); native_touch_stroke_count = get(hidReports); }
@@ -483,8 +518,8 @@ void opd_touch_log()
     if (currentStage >= 2)
         IOLog("OPD_TOUCH: clk V=%08x M=%08x S=%08x SE=%08x\n",
               get(clkVotes), get(clkMaster), get(clkSlave), get(clkEngine));
-    if (currentStage) IOLog("OPD_TOUCH: stage=%u reads=%u SPI-errors=%u bad=%u down=%u move=%u up=%u HID=%u\n",
-                            currentStage, get(reads), get(transferErrors), get(bad), get(down), get(moves), get(lifts), get(hidReports));
+    if (currentStage) IOLog("OPD_TOUCH: stage=%u reads=%u SPI-errors=%u bad=%u down=%u move=%u up=%u HID=%u PEN=%u\n",
+                            currentStage, get(reads), get(transferErrors), get(bad), get(down), get(moves), get(lifts), get(hidReports), get(penReports));
     if (currentStage >= 7)
         IOLog("OPD_TOUCH: IRQ edges=%u first bad=%u %08x ... %08x\n", get(irqEdges), get(badKind), get(badHead), get(badTail));
 #if OPD_TOUCH_HID

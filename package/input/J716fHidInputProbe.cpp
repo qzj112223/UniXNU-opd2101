@@ -23,6 +23,7 @@ extern "C" IOService *native_hid_touch_allocate(void);
 extern "C" IOService *native_hid_sensor_allocate(void);
 extern "C" IOService *native_hid_gyro_allocate(void);
 extern "C" IOService *native_hid_orient_allocate(void);
+extern "C" IOService *native_hid_pen_allocate(void);
 extern "C" kern_return_t OSKextLoadKextWithIdentifier(const char *identifier);
 extern "C" volatile uint32_t j716f_legacy_transfer_calls;
 extern "C" volatile uint32_t native_sensor_dispatch_stats[4] __attribute__((weak_import));
@@ -38,6 +39,7 @@ volatile uint64_t j716f_hid_object = 0;
 volatile uint64_t j716f_hid_sensor_object = 0;
 volatile uint64_t j716f_hid_gyro_object = 0;
 volatile uint64_t j716f_hid_orient_object = 0;
+volatile uint64_t j716f_hid_pen_object = 0;
 volatile uint32_t j716f_hid_events[8] = {};
 volatile int j716f_hid_results[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 volatile uint32_t j716f_hid_sensor_diag[5] = {}; // [0] opened, [1] ReportInterval, [2] EnqueueEventCount, [3] PrimaryUsagePage, [4] PrimaryUsage
@@ -117,10 +119,26 @@ __attribute__((noinline)) void native_hid_live_checkpoint(IOService *device) {
   if (!device) return;
   if (IORegistryEntry *driver = findEventDriver(device, 4)) {
     static IORegistryEntry *published_for = nullptr;
+    static IORegistryEntry *published_pen_for = nullptr;
     static IORegistryEntry *published_sensor_for = nullptr;
     static IORegistryEntry *published_gyro_for = nullptr;
     static IORegistryEntry *published_orient_for = nullptr;
-    if (device->getProperty("DisplayIntegrated") && published_for != driver) {
+    if (device->getProperty("Opd2101ActiveStylus")) {
+      if (published_pen_for != driver) {
+        published_pen_for = driver;
+        driver->setProperty("Built-In", kOSBooleanTrue);
+        driver->setProperty("DisplayIntegrated", kOSBooleanTrue);
+        driver->setProperty("PrimaryUsagePage", static_cast<unsigned long long>(0x0d), 32);
+        driver->setProperty("PrimaryUsage", static_cast<unsigned long long>(2), 32);
+        if (IORegistryEntry *iface = driver->getParentEntry(gIOServicePlane)) {
+          iface->setProperty("Built-In", kOSBooleanTrue);
+          iface->setProperty("DisplayIntegrated", kOSBooleanTrue);
+          iface->setProperty("PrimaryUsagePage", static_cast<unsigned long long>(0x0d), 32);
+          iface->setProperty("PrimaryUsage", static_cast<unsigned long long>(2), 32);
+        }
+        IOLog("[J716F hid] IOHIDEventDriver bound for Built-In Active Stylus (0x0D/2)\n");
+      }
+    } else if (device->getProperty("DisplayIntegrated") && published_for != driver) {
       published_for = driver;
       driver->setProperty("Built-In", kOSBooleanTrue);
       driver->setProperty("DisplayIntegrated", kOSBooleanTrue);
@@ -219,6 +237,39 @@ void j716f_hid_input_probe(void) {
       j716f_hid_static_init();
       j716f_hid_meta_status = OSMetaClass::postModLoad(handle);
       if (j716f_hid_meta_status == kOSReturnSuccess) {
+        /* Ensure kernel IOHIDEventDriver (not DriverKit AppleUserHIDEventService) binds
+         * to our Built-In main Digitizer/Consumer Control HID interface. */
+        if (gIOCatalogue) {
+          OSDictionary *pers = OSDictionary::withCapacity(6);
+          OSDictionary *pm = OSDictionary::withCapacity(1);
+          OSString *bid = OSString::withCString("com.apple.iokit.IOHIDFamily");
+          OSString *cls = OSString::withCString("IOHIDEventDriver");
+          OSString *prov = OSString::withCString("IOHIDInterface");
+          OSString *prod = OSString::withCString("Offline HID input probe");
+          OSNumber *score = OSNumber::withNumber(1000000ULL, 32);
+          OSArray *arr = OSArray::withCapacity(1);
+          if (pers && pm && bid && cls && prov && prod && score && arr) {
+            pm->setObject("Product", prod);
+            pers->setObject("CFBundleIdentifier", bid);
+            pers->setObject("IOClass", cls);
+            pers->setObject("IOProviderClass", prov);
+            pers->setObject("IOProbeScore", score);
+            pers->setObject("IOMatchDefer", kOSBooleanTrue);
+            pers->setObject("IOPropertyMatch", pm);
+            arr->setObject(pers);
+            const bool added = gIOCatalogue->addDrivers(arr, false);
+            IOLog("[J716F hid] registered kernel IOHIDEventDriver personality for Offline HID input probe (added=%u)\n",
+                  unsigned(added));
+          }
+          OSSafeReleaseNULL(arr);
+          OSSafeReleaseNULL(score);
+          OSSafeReleaseNULL(prod);
+          OSSafeReleaseNULL(prov);
+          OSSafeReleaseNULL(cls);
+          OSSafeReleaseNULL(bid);
+          OSSafeReleaseNULL(pm);
+          OSSafeReleaseNULL(pers);
+        }
         IOService *device = native_hid_input_allocate();
         j716f_hid_object = reinterpret_cast<uintptr_t>(device);
         const bool valid = device && device->metaCast("IOHIDDevice") && device->init();
@@ -308,6 +359,50 @@ void j716f_hid_input_probe(void) {
           } else {
             j716f_hid_orient_object = reinterpret_cast<uintptr_t>(orientDev);
             IOLog("[J716F hid] SLPI Orientation HID published\n");
+          }
+          if (gIOCatalogue) {
+            OSDictionary *pers = OSDictionary::withCapacity(6);
+            OSDictionary *pm = OSDictionary::withCapacity(1);
+            OSString *bid = OSString::withCString("com.apple.iokit.IOHIDFamily");
+            OSString *cls = OSString::withCString("IOHIDEventDriver");
+            OSString *prov = OSString::withCString("IOHIDInterface");
+            OSString *prod = OSString::withCString("OPD2101 Active Stylus");
+            OSNumber *score = OSNumber::withNumber(1000000ULL, 32);
+            OSArray *arr = OSArray::withCapacity(1);
+            if (pers && pm && bid && cls && prov && prod && score && arr) {
+              pm->setObject("Product", prod);
+              pers->setObject("CFBundleIdentifier", bid);
+              pers->setObject("IOClass", cls);
+              pers->setObject("IOProviderClass", prov);
+              pers->setObject("IOProbeScore", score);
+              pers->setObject("IOMatchDefer", kOSBooleanTrue);
+              pers->setObject("IOPropertyMatch", pm);
+              arr->setObject(pers);
+              const bool added = gIOCatalogue->addDrivers(arr, false);
+              IOLog("[J716F hid] registered kernel IOHIDEventDriver personality for OPD2101 Active Stylus (added=%u)\n",
+                    unsigned(added));
+            }
+            OSSafeReleaseNULL(arr);
+            OSSafeReleaseNULL(score);
+            OSSafeReleaseNULL(prod);
+            OSSafeReleaseNULL(prov);
+            OSSafeReleaseNULL(cls);
+            OSSafeReleaseNULL(bid);
+            OSSafeReleaseNULL(pm);
+            OSSafeReleaseNULL(pers);
+          }
+          IOService *penDev = native_hid_pen_allocate();
+          const bool pValid = penDev && penDev->metaCast("IOHIDDevice") && penDev->init();
+          const bool pAtt = pValid && penDev->attach(resource);
+          const bool pStarted = pAtt && penDev->start(resource);
+          if (!pStarted) {
+            if (pAtt) penDev->detach(resource);
+            OSSafeReleaseNULL(penDev);
+            IOLog("[J716F hid] OPD2101 Active Stylus HID start failed (v=%u a=%u)\n",
+                  unsigned(pValid), unsigned(pAtt));
+          } else {
+            j716f_hid_pen_object = reinterpret_cast<uintptr_t>(penDev);
+            IOLog("[J716F hid] OPD2101 Active Stylus HID published\n");
           }
         }
       } else {
@@ -401,6 +496,11 @@ void j716f_hid_diag_snapshot(char *out, size_t cap) {
   if (off + 64u < cap) {
     n = dumpHidDev(out + off, cap - off, "orient",
                    reinterpret_cast<IOService *>(static_cast<uintptr_t>(j716f_hid_orient_object)));
+    if (n > 0) off += static_cast<size_t>(n);
+  }
+  if (off + 64u < cap) {
+    n = dumpHidDev(out + off, cap - off, "pen",
+                   reinterpret_cast<IOService *>(static_cast<uintptr_t>(j716f_hid_pen_object)));
     if (n > 0) off += static_cast<size_t>(n);
   }
   if (off + 96u < cap) {

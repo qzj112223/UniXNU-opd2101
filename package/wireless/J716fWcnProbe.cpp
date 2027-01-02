@@ -379,6 +379,16 @@ bool powerOnWcnRails(bool includePciePhy) {
     return allOk;
 }
 
+extern "C" int j716f_qcom_vrm_enable(const char *name, uint32_t mv) {
+    ensureMapped();
+    if (!name || !gCmdDb.va || !gRscDrv.va) return -19;
+    const uint32_t drvId = rd32(gRscDrv, 0u);
+    const QcomRscLayout layout = qcom_rsc_layout(drvId);
+    wr32(gRscDrv, TB_RSC_TCS_OFFSET, rd32(gRscDrv, TB_RSC_TCS_OFFSET) | 3u);
+    uint32_t addr = 0u;
+    return voteRpmhRail(layout, name, mv, &addr);
+}
+
 uint32_t gccIoRead(void *, uint32_t reg) { return rd32(gGcc, reg); }
 void gccIoWrite(void *, uint32_t reg, uint32_t val) { wr32(gGcc, reg, val); }
 void gccIoDelay(void *, unsigned int us) { IODelay(us); }

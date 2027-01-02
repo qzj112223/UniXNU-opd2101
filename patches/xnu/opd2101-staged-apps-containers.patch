@@ -1,0 +1,219 @@
+--- a/bsd/kern/kern_exec.c
++++ b/bsd/kern/kern_exec.c
+@@ -8088,6 +8088,208 @@
+ 	}
+ }
+ 
++/* opd2101: put the staged removable system apps into bundle containers, the way SystemAppMigrator would
++ * (ported from tiann/iDroid tools/fwprep/data.go stageSystemApps), because DataMigrator never ran here.
++ * Each app is renamed from /private/var/staged_system_apps into
++ * /private/var/containers/Bundle/Application/<UUID>/ and the container gets the
++ * .com.apple.mobile_container_manager.metadata.plist that MCM reads. All-or-nothing: a failure leaves no
++ * marker, so the next boot retries the remaining apps. Only the 29 apps of the 21H461 staged set are
++ * listed (name -> CFBundleIdentifier, read from each Info.plist on the device). */
++static const char native_sac_marker[] = "/private/var/db/.opd2101-staged-apps-containers";
++static const char native_sac_staged[] = "/private/var/staged_system_apps";
++static const char native_sac_apps[] = "/private/var/containers/Bundle/Application";
++static const char native_sac_meta_name[] = ".com.apple.mobile_container_manager.metadata.plist";
++struct native_sac_entry { const char *app; const char *bundle; };
++static const struct native_sac_entry native_sac_table[] = {
++	{ "AppleTV.app", "com.apple.tv" },
++	{ "Music.app", "com.apple.Music" },
++	{ "FindMy.app", "com.apple.findmy" },
++	{ "Photo Booth.app", "com.apple.Photo-Booth" },
++	{ "Files.app", "com.apple.DocumentsApp" },
++	{ "Books.app", "com.apple.iBooks" },
++	{ "MobileStore.app", "com.apple.MobileStore" },
++	{ "MobileMail.app", "com.apple.mobilemail" },
++	{ "Weather.app", "com.apple.weather" },
++	{ "Home.app", "com.apple.Home" },
++	{ "Freeform.app", "com.apple.freeform" },
++	{ "News.app", "com.apple.news" },
++	{ "MobileCal.app", "com.apple.mobilecal" },
++	{ "Podcasts.app", "com.apple.podcasts" },
++	{ "Health.app", "com.apple.Health" },
++	{ "MobileNotes.app", "com.apple.mobilenotes" },
++	{ "Stocks.app", "com.apple.stocks" },
++	{ "Contacts.app", "com.apple.MobileAddressBook" },
++	{ "FaceTime.app", "com.apple.facetime" },
++	{ "Shortcuts.app", "com.apple.shortcuts" },
++	{ "Fitness.app", "com.apple.Fitness" },
++	{ "Measure.app", "com.apple.measure" },
++	{ "MobileTimer.app", "com.apple.mobiletimer" },
++	{ "Maps.app", "com.apple.Maps" },
++	{ "SequoiaTranslator.app", "com.apple.Translate" },
++	{ "VoiceMemos.app", "com.apple.VoiceMemos" },
++	{ "Reminders.app", "com.apple.reminders" },
++	{ "Tips.app", "com.apple.tips" },
++	{ "Magnifier.app", "com.apple.Magnifier" },
++};
++volatile int native_sac_moved = 0;
++volatile int native_sac_error = 0;
++
++static int
++native_sac_exists(const char *path)
++{
++	vnode_t vp = NULLVP;
++	if (vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current())) {
++		return 0;
++	}
++	vnode_put(vp);
++	return 1;
++}
++
++static int
++native_sac_mkdir(proc_t p, user_addr_t scratch, const char *path, int owner)
++{
++	struct mkdir_args request = {.path = scratch + 0x000, .mode = 0755};
++	int32_t result = 0;
++	int error = copyout(path, request.path, strlen(path) + 1);
++	if (!error) {
++		error = mkdir(p, &request, &result);
++	}
++	if (error && error != EEXIST) {
++		return error;
++	}
++	vnode_t vp = NULLVP;
++	error = vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_current());
++	if (!error) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_uid, owner);
++		VATTR_SET(&va, va_gid, owner);
++		error = vnode_setattr(vp, &va, vfs_context_current());
++		vnode_put(vp);
++	}
++	return error;
++}
++
++static int
++native_sac_write(vfs_context_t ctx, const char *path, const char *data, size_t length, int owner)
++{
++	vnode_t vp = NULLVP;
++	int error = vnode_open(path, O_CREAT | O_TRUNC | FWRITE | O_NOFOLLOW, 0644, 0, &vp, ctx);
++	if (error) {
++		return error;
++	}
++	int resid = 0;
++	error = vn_rdwr(UIO_WRITE, vp, (caddr_t)data, (int)length, 0, UIO_SYSSPACE, IO_NOAUTH | IO_UNIT,
++	    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
++	if (!error && resid) {
++		error = EIO;
++	}
++	if (!error) {
++		struct vnode_attr va;
++		VATTR_INIT(&va);
++		VATTR_SET(&va, va_uid, owner);
++		VATTR_SET(&va, va_gid, owner);
++		VATTR_SET(&va, va_mode, 0644);
++		error = vnode_setattr(vp, &va, ctx);
++	}
++	if (!error) {
++		error = VNOP_FSYNC(vp, MNT_WAIT, ctx);
++	}
++	int close_error = vnode_close(vp, FWRITE, ctx);
++	return error ? error : close_error;
++}
++
++static int
++native_sac_rename(proc_t p, user_addr_t scratch, const char *from, const char *to)
++{
++	struct rename_args request = {.from = scratch + 0x200, .to = scratch + 0x400};
++	int32_t result = 0;
++	int error = copyout(from, request.from, strlen(from) + 1);
++	if (!error) {
++		error = copyout(to, request.to, strlen(to) + 1);
++	}
++	if (!error) {
++		error = rename(p, &request, &result);
++	}
++	return error;
++}
++
++static void
++native_sac_uuid(const char *bundle, char *out)
++{
++	uint64_t h = 1469598103934665603ULL;
++	for (; *bundle; bundle++) {
++		h ^= (unsigned char)*bundle;
++		h *= 1099511628211ULL;
++	}
++	snprintf(out, 40, "%08x-%04x-%04x-%04x-%012llx", (unsigned)(h >> 32), (unsigned)((h >> 16) & 0xffff),
++	    (unsigned)(h & 0xffff), (unsigned)((h >> 48) & 0xffff), (unsigned long long)(h & 0xffffffffffffULL));
++}
++
++static void
++native_staged_apps_containers(proc_t p, user_addr_t scratch)
++{
++	uint32_t enabled = 0;
++	if (!PE_parse_boot_argn("staged-apps", &enabled, sizeof(enabled)) || enabled != 1) {
++		return;
++	}
++	if (native_sac_exists(native_sac_marker)) {
++		return;
++	}
++	if (!native_sac_exists("/private/var/db/.sheng-staged-apps")) {
++		return;
++	}
++	if (!native_sac_exists("/private/var/containers/Bundle")) {
++		return;
++	}
++	vfs_context_t ctx = vfs_context_current();
++	if (!native_sac_exists(native_sac_apps)) {
++		int error = native_sac_mkdir(p, scratch, native_sac_apps, 0);
++		if (error) {
++			native_sac_error = error;
++			return;
++		}
++	}
++	for (size_t i = 0; i < sizeof(native_sac_table) / sizeof(native_sac_table[0]); i++) {
++		char src[128], dir[192], meta[256], to[256], uuid[40], text[1536];
++		snprintf(src, sizeof(src), "%s/%s", native_sac_staged, native_sac_table[i].app);
++		if (!native_sac_exists(src)) {
++			continue;   /* already moved, or never staged */
++		}
++		native_sac_uuid(native_sac_table[i].bundle, uuid);
++		snprintf(dir, sizeof(dir), "%s/%s", native_sac_apps, uuid);
++		int error = native_sac_mkdir(p, scratch, dir, 33);
++		if (!error) {
++			snprintf(meta, sizeof(meta), "%s/%s", dir, native_sac_meta_name);
++			int n = snprintf(text, sizeof(text),
++			    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
++			    "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
++			    "<plist version=\"1.0\">\n<dict>\n"
++			    "\t<key>MCMMetadataActiveDPClass</key><integer>-1</integer>\n"
++			    "\t<key>MCMMetadataContentClass</key><integer>1</integer>\n"
++			    "\t<key>MCMMetadataCreator</key><string>com.apple.mobile.installd</string>\n"
++			    "\t<key>MCMMetadataIdentifier</key><string>%s</string>\n"
++			    "\t<key>MCMMetadataInfo</key><dict><key>com.apple.MobileInstallation.ContentProtectionClass</key><integer>-1</integer></dict>\n"
++			    "\t<key>MCMMetadataOwnership</key><dict><key>gid</key><integer>33</integer><key>mode</key><string>u+rwx,g+rx,o+rx</string><key>uid</key><integer>33</integer><key>version</key><integer>1</integer></dict>\n"
++			    "\t<key>MCMMetadataSchemaVersion</key><integer>1</integer>\n"
++			    "\t<key>MCMMetadataUUID</key><string>%s</string>\n"
++			    "\t<key>MCMMetadataVersion</key><integer>11</integer>\n"
++			    "</dict>\n</plist>\n", native_sac_table[i].bundle, uuid);
++			error = native_sac_write(ctx, meta, text, (size_t)n, 33);
++		}
++		if (!error) {
++			snprintf(to, sizeof(to), "%s/%s", dir, native_sac_table[i].app);
++			error = native_sac_rename(p, scratch, src, to);
++		}
++		if (error) {
++			native_sac_error = error;
++			return;
++		}
++		native_sac_moved++;
++	}
++	native_sac_error = native_sac_write(ctx, native_sac_marker, "1\n", 2, 0);
++}
++
+ extern int opd2101_skip_setup_plist(unsigned, const char **, const uint8_t **, unsigned *) __attribute__((weak_import));
+ static int
+ opd2101_skip_setup_mkdir(proc_t p, user_addr_t scratch, const char *path, int mobile_owner)
+@@ -8274,6 +8476,7 @@
+ 	if (!error) native_gpu_addon_prepare(p, scratch);
+ 	if (!error) native_staged_apps_prepare(p, scratch, data_mount);
+ 	if (!error) native_t970_migrate_once(p, scratch);
++	if (!error) native_staged_apps_containers(p, scratch);
+ 	if (!error) native_opd2101_skip_setup_prepare(p, scratch);
+ 	if (!error) {
+ 		extern void j716f_vm_swap_kick(void) __attribute__((weak_import));

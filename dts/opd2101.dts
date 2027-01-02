@@ -68,6 +68,22 @@
     model = "OPPO Pad (OPD2101 / OP5223)";
     compatible = "oppo,opd2101", "qcom,kona", "qcom,sm8250";
 
+    // Export QCA6390 wireless ADT nodes before launchd evaluates wifid / bluetoothd conditions.
+    wlan {
+        compatible = "qcom,qca6390";
+        unixnu,adt-name = "wlan";
+        status = "okay";
+    };
+
+    bluetooth {
+        device_type = "bluetooth";
+        compatible = "qcom,qca6390-bt";
+        unixnu,adt-name = "bluetooth";
+        transport-encoding = <1>;
+        transport-speed = <3200000>;
+        status = "okay";
+    };
+
     /*
      * UniXNU's Format 2 ADT generator accepts exactly ONE enabled contiguous
      * /memory range. Live hardware FDT reports:
