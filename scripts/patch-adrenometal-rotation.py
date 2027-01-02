@@ -17,10 +17,10 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-MARKER = "OPD2101_ADRN_ROT_SHADOW_V2"
+MARKER = "OPD2101_ADRN_ROT_SHADOW_V3"
 
 HELPER_BLOCK = r"""
-// === OPD2101_ADRN_ROT_SHADOW_V2: MTLTextureDescriptor.rotation CPU shadow support ===
+// === OPD2101_ADRN_ROT_SHADOW_V3: MTLTextureDescriptor.rotation CPU shadow support ===
 #include <chrono>
 #if defined(__aarch64__)
 #include <arm_neon.h>
@@ -83,14 +83,20 @@ static inline uint8_t opdResolveIosurfaceRotMode(NSUInteger rawRot,
                                                  size_t surfW, size_t surfH) {
  if (!descW || !descH || !surfW || !surfH) return 0u;
  if (descW == surfH && descH == surfW && surfW != surfH) {
+  if (rawRot == 1u || rawRot == 90u) return 1u;
   if (rawRot == 3u || rawRot == 270u || rawRot == 4u) return 3u;
-  return 1u;
+  // Do NOT fabricate a 90 deg rotation when rawRot is 0 or 2 (and mode 2 would OOB on swapped dims).
+  static std::atomic<uint32_t> zSwapLog{0};
+  if (zSwapLog.fetch_add(1) < 8)
+   NBLOG(@"native-metal: rot-bad-swap raw=%lu surf=%zux%zu desc=%zux%zu",
+         (unsigned long)rawRot, surfW, surfH, descW, descH);
+  return 0u;
  }
  if (descW == surfW && descH == surfH) {
   if (rawRot == 2u || rawRot == 180u) return 2u;
   if (surfW == surfH) {
    if (rawRot == 1u || rawRot == 90u) return 1u;
-   if (rawRot == 3u || rawRot == 270u) return 3u;
+   if (rawRot == 3u || rawRot == 270u || rawRot == 4u) return 3u;
   }
  }
  return 0u;
@@ -355,7 +361,7 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
  pendingWriteback = false;
  cv.notify_all();
 }
-- (void)acquireForWrite:(BOOL)forWrite {
+- (BOOL)acquireForWrite:(BOOL)forWrite {
  std::unique_lock<std::mutex> guard(lock);
  const bool ok = cv.wait_for(guard, std::chrono::milliseconds(1500), [&]() {
   if (pendingWriteback || inFlightWrites > 0u) return false;
@@ -371,10 +377,12 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
   if (toLogged.fetch_add(1) < 8)
    NBLOG(@"native-metal: rot-shadow wait timeout id=%u rd=%u wr=%u pw=%u",
          surfaceID, inFlightReads, inFlightWrites, (unsigned)pendingWriteback);
+  return NO;
  }
  [self syncFromPhysicalLocked:NO];
  if (forWrite) ++inFlightWrites;
  else ++inFlightReads;
+ return YES;
 }
 - (void)releaseForWrite:(BOOL)forWrite commitOk:(BOOL)commitOk {
  std::unique_lock<std::mutex> guard(lock);
@@ -401,22 +409,41 @@ static OpdRotShadow *opdFindOrCreateRotShadow(IOSurfaceRef surface, size_t plane
                                               size_t physOffset, size_t physBpr,
                                               size_t physW, size_t physH,
                                               size_t logW, size_t logH,
-                                              uint32_t bpp, uint8_t rotMode) {
+                                              uint32_t bpp, uint8_t rotMode,
+                                              NSUInteger rawRot, uint64_t usage, uint64_t fmt) {
+ // Key excludes rotMode/logW/logH so one physical IOSurface never gets two competing shadows.
  struct Key {
   uint32_t surfId, bpp;
-  uint8_t rotMode, pad[3];
-  size_t plane, physOff, physBpr, physW, physH, logW, logH;
+  size_t plane, physOff, physBpr, physW, physH;
  };
  const uint32_t surfId = IOSurfaceGetID(surface);
  if (!surfId || !bpp || !rotMode) return nil;
- const Key k = { surfId, bpp, rotMode, {0,0,0}, plane, physOffset, physBpr, physW, physH, logW, logH };
+ const Key k = { surfId, bpp, plane, physOffset, physBpr, physW, physH };
  NSValue *key = [NSValue valueWithBytes:&k objCType:@encode(Key)];
+ OpdRotShadow *stale = nil;
  {
   std::lock_guard<std::mutex> guard(gRotShadowLock);
   if (gRotShadows) {
    OpdRotShadow *existing = [gRotShadows objectForKey:key];
-   if (existing) return existing;
+   if (existing) {
+    if (existing->rotMode == rotMode && existing->logW == logW && existing->logH == logH)
+     return existing;
+    stale = existing;
+   }
   }
+ }
+ if (stale) {
+  static std::atomic<uint32_t> cfLogged{0};
+  if (cfLogged.fetch_add(1) < 12)
+   NBLOG(@"native-metal: rot-shadow conflict id=%u old=(m=%u %zux%zu) new=(m=%u rr=%lu %zux%zu)",
+         surfId, (unsigned)stale->rotMode, stale->logW, stale->logH,
+         (unsigned)rotMode, (unsigned long)rawRot, logW, logH);
+  // Drain old shadow before replacing it on the same physical IOSurface.
+  std::unique_lock<std::mutex> sguard(stale->lock);
+  stale->cv.wait_for(sguard, std::chrono::milliseconds(1500), [&]() {
+   return !stale->pendingWriteback && stale->inFlightWrites == 0u && stale->inFlightReads == 0u;
+  });
+  stale->valid = false;
  }
  const size_t logBpr = ((logW * (size_t)bpp) + 63u) & ~(size_t)63u;
  const size_t logSize = (logBpr * logH + 4095u) & ~(size_t)4095u;
@@ -449,13 +476,14 @@ static OpdRotShadow *opdFindOrCreateRotShadow(IOSurfaceRef surface, size_t plane
   std::lock_guard<std::mutex> guard(gRotShadowLock);
   if (!gRotShadows) gRotShadows = [NSMapTable strongToWeakObjectsMapTable];
   OpdRotShadow *race = [gRotShadows objectForKey:key];
-  if (race) return race;
+  if (race && race->rotMode == rotMode && race->logW == logW && race->logH == logH) return race;
   [gRotShadows setObject:shadow forKey:key];
  }
  static std::atomic<uint32_t> crLogged{0};
  if (crLogged.fetch_add(1) < 24)
-  NBLOG(@"native-metal: rot-shadow created id=%u mode=%u phys=%zux%zu(bpr=%zu) log=%zux%zu(bpr=%zu) bpp=%u",
-        surfId, (unsigned)rotMode, physW, physH, physBpr, logW, logH, logBpr, bpp);
+  NBLOG(@"native-metal: rot-shadow p=%s id=%u rr=%lu m=%u %zux%zu->%zux%zu f=%llu u=%llx",
+        getprogname()?:"?", surfId, (unsigned long)rawRot, (unsigned)rotMode,
+        physW, physH, logW, logH, (unsigned long long)fmt, (unsigned long long)usage);
  return shadow;
 }
 // === end OPD2101_ADRN_ROT_SHADOW_V1 ===
@@ -505,7 +533,7 @@ def patch_text(src: str) -> str:
         "@property(nonatomic) IOSurfaceRef surface;\n"
         "- (void)syncFromPhysical:(BOOL)force;\n"
         "- (void)writebackToPhysical;\n"
-        "- (void)acquireForWrite:(BOOL)forWrite;\n"
+        "- (BOOL)acquireForWrite:(BOOL)forWrite;\n"
         "- (void)releaseForWrite:(BOOL)forWrite commitOk:(BOOL)commitOk;\n"
         "- (void)flushShadowCache;\n"
         "@end\n"
@@ -547,7 +575,7 @@ def patch_text(src: str) -> str:
         " } else if(_surface) {",
         " if(_rotShadow) {\n"
         "  OpdRotShadow *rs=(OpdRotShadow *)_rotShadow;\n"
-        "  [rs acquireForWrite:YES];\n"
+        "  if(![rs acquireForWrite:YES]){NBLOG(@\"native-metal: replaceRegion skipped (rot timeout)\");return;}\n"
         "  const bool ok=nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length);\n"
         "  if(!ok)NBLOG(@\"native-metal: replaceRegion refused: %@\",lastError());\n"
         "  [rs releaseForWrite:YES commitOk:ok];\n"
@@ -567,7 +595,7 @@ def patch_text(src: str) -> str:
         "- (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {\n"
         " if(_rotShadow) {\n"
         "  OpdRotShadow *rs=(OpdRotShadow *)_rotShadow;\n"
-        "  [rs acquireForWrite:NO];\n"
+        "  if(![rs acquireForWrite:NO]){NBLOG(@\"native-metal: getBytes skipped (rot timeout)\");return;}\n"
         "  [rs flushShadowCache];\n"
         "  const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};\n"
         "  const uint64_t length=(r.size.depth>1?image*(r.size.depth-1):0)+row*r.size.height;\n"
@@ -650,7 +678,7 @@ def patch_text(src: str) -> str:
         "    NSMutableArray *heldR=nil,*heldW=nil;\n"
         "    for(const auto &it:ordered) {\n"
         "     OpdRotShadow *rs=it.second.first;const BOOL fw=it.second.second;\n"
-        "     [rs acquireForWrite:fw];\n"
+        "     if(![rs acquireForWrite:fw])continue;\n"
         "     if(fw){if(!heldW)heldW=[NSMutableArray array];[heldW addObject:rs];}\n"
         "     else{if(!heldR)heldR=[NSMutableArray array];[heldR addObject:rs];}\n"
         "    }\n"
@@ -708,7 +736,7 @@ def patch_text(src: str) -> str:
         " const uint8_t rotMode=planes<=1?opdResolveIosurfaceRotMode((NSUInteger)rotation,(size_t)d.width,(size_t)d.height,surfW,surfH):0u;\n"
         " const uint32_t rotBpp=rotMode?opdRotBytesPerPixel(d.pixelFormat):0u;\n"
         " if(rotMode && rotBpp && (start-(uintptr_t)base)+(surfH-1u)*row+surfW*(size_t)rotBpp<=allocation) {\n"
-        "  OpdRotShadow *shadow=opdFindOrCreateRotShadow(surface,plane,start-(uintptr_t)base,row,surfW,surfH,(size_t)d.width,(size_t)d.height,rotBpp,rotMode);\n"
+        "  OpdRotShadow *shadow=opdFindOrCreateRotShadow(surface,plane,start-(uintptr_t)base,row,surfW,surfH,(size_t)d.width,(size_t)d.height,rotBpp,rotMode,(NSUInteger)rotation,(uint64_t)d.usage,(uint64_t)d.pixelFormat);\n"
         "  if(shadow) {\n"
         "   texture=textureOnBufferZeroRot(shadow.buffer,d,0,shadow->logBpr,false,true);\n"
         "   if(texture){texture.rotShadow=shadow;texture.rotDescRotation=(NSUInteger)rotation;texture.rowBytes=shadow->logBpr;}\n"
