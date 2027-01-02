@@ -5,13 +5,14 @@
 
 extern int native_ufs_read_lun_lba(uint8_t lun, uint64_t lba, uint32_t blocks, void *dst);
 
+int j716f_ufs_read_lun0(uint64_t lba4k, uint32_t count4k, uint8_t *dst)
+{
+    /* OPD2101 LUN0 (sda in Android) holds persist/super partitions. */
+    return native_ufs_read_lun_lba(0, lba4k, count4k, dst) == 0 ? 0 : -5;
+}
+
 int j716f_ufs_read_lun4(uint64_t lba4k, uint32_t count4k, uint8_t *dst)
 {
     /* OPD2101 LUN4 (sde in Android) is the modem/firmware LUN. */
     return native_ufs_read_lun_lba(4, lba4k, count4k, dst) == 0 ? 0 : -5;
-}
-
-void j716f_slpi_on_ipcc(uint32_t ipcc_id)
-{
-    (void)ipcc_id;
 }

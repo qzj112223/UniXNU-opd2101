@@ -8,3 +8,9 @@ opd2101-union-statfs-fsid.patch
 opd2101-vm-exit-diag.patch
 opd2101-window-outside-memory-adoption.patch
 opd2101-audio-hal-mount.patch
+opd2101-platform-sleep.patch
+opd2101-cpu-idle-mach.patch
+opd2101-pmap-batch-wimg-flush.patch
+opd2101-union-root-checkdirs-refcount.patch
+opd2101-staged-apps-migrate-once.patch
+opd2101-staged-apps-containers.patch

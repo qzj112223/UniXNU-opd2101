@@ -27,6 +27,7 @@ extern "C" {
 extern kmod_info_t g_kernel_kmod_info;
 uint64_t ml_io_map(uint64_t phys_addr, uint64_t size);
 void j716f_battery_static_init(void) __asm__("__GLOBAL__sub_I_J716fBattery.cpp");
+int32_t opd2101_thermal_soc_mc(void) __attribute__((weak_import));
 
 char j716f_battery_row[128] = {};
 volatile uint32_t j716f_battery_changes = 0;
@@ -209,7 +210,7 @@ int sampleTemp(BatterySample *s) {
         }
         if (!srma) {
             const int centi = battery_temp_millic(first) / 10;
-            if (centi >= 500 && centi <= 5500) {
+            if (centi >= 500 && centi <= 4800) {
                 s->temp_centi_c = centi;
                 s->temp_valid = true;
                 s->temp_sram = true;
@@ -218,14 +219,24 @@ int sampleTemp(BatterySample *s) {
             srma = -7;
         }
     }
-    if (read16(gFgInfo, BAT_FG_BATT_TEMP_LSB, &first)) return srma < -1 ? srma : -4;
-    if (!first) return srma < -1 ? srma : -6;
-    const int centi = battery_temp_millic(first) / 10;
-    if (centi <= -4000 || centi >= 12500) return srma < -1 ? srma : -5;
-    s->temp_centi_c = centi;
-    s->temp_valid = true;
-    s->temp_sram = false;
-    return 0;
+    int fgErr = -4;
+    if (!read16(gFgInfo, BAT_FG_BATT_TEMP_LSB, &first)) {
+        if (!first) {
+            fgErr = -6;
+        } else {
+            const int centi = battery_temp_millic(first) / 10;
+            if (centi >= 500 && centi <= 4800) {
+                s->temp_centi_c = centi;
+                s->temp_valid = true;
+                s->temp_sram = false;
+                return 0;
+            }
+            fgErr = -5;
+        }
+    }
+    /* Do not fabricate battery temperature from SoC TSENS (soc_mc - 12C) when FG reads fail;
+     * leave s->temp_valid false so IOPMPowerSource omits a bogus temperature. */
+    return srma < -1 ? srma : fgErr;
 }
 
 int sampleNow(BatterySample *s) {
@@ -651,7 +662,8 @@ int mapHardware() {
 }
 
 bool setPmGpio2Boost(bool high) {
-    unsigned allowBoostGpio = 1u;
+    // OPD2101 uses qcom,smb5-vbus (SMB5 DCDC PPID 0x211), not TB-J716F PM8150B GPIO2.
+    unsigned allowBoostGpio = 0u;
     PE_parse_boot_argn("j716f-otg-boost-gpio", &allowBoostGpio, sizeof(allowBoostGpio));
     if (!allowBoostGpio || !gPmGpio2Ch) return false;
     int rc = write8(gPmGpio2Ch, 0x40u, 0x01u);                  /* MODE_CTL: digital output */

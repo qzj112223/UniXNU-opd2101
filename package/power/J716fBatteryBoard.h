@@ -81,7 +81,7 @@
 #define BAT_SMB_BATT_MISSING    ((1u << 5) | (1u << 4))
 
 #define BAT_SOC_FULL     255u
-#define BAT_DESIGN_MAH   8600u
+#define BAT_DESIGN_MAH   8431u /* OPD2101: 8360 mAh nominal, CHARGE_FULL_DESIGN=8431000 uAh */
 #define BAT_TIME_UNKNOWN 0xFFFFu
 
 static inline unsigned battery_percent(unsigned raw) {
@@ -94,8 +94,8 @@ static inline unsigned battery_percent(unsigned raw) {
 static inline unsigned battery_percent_with_voltage_guard(unsigned raw_soc, int voltage_mv) {
     unsigned pct = battery_percent(raw_soc);
     if (pct <= 5u && voltage_mv >= 3350) {
-        int mv = voltage_mv > 4350 ? 4350 : voltage_mv;
-        unsigned v_pct = (unsigned)((mv - 3300) * 90 / 1050 + 6);
+        int mv = voltage_mv > 4450 ? 4450 : voltage_mv; /* OPD2101 VOLTAGE_MAX_DESIGN=4450000 uV */
+        unsigned v_pct = (unsigned)((mv - 3300) * 90 / 1150 + 6);
         if (v_pct > pct) pct = v_pct;
     }
     return pct;

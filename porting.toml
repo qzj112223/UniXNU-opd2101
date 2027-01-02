@@ -39,6 +39,7 @@ findings = [
   "Live FDT proved the physical bank layout (low 0x80000000+0x3bb00000, high 0xc0000000+0xc0000000 and 0x180000000+0x100000000 with a 69 MiB gap between low and high); dts/opd2101.dts now exports the contiguous 7 GiB high bank instead of a fictitious 8 GiB range starting at 0x80000000.",
   "Corrected [payload.adt].chip_id from 0x164 to the profile Apple identity 0x8011: UniXNU devicetree.py packs this value into /chosen/chip-id together with unique-chip-id; 0x164 is the Qualcomm kona msm-id only.",
   "Format 2 public skeleton files (official package.sh, package placeholder, LICENSE, package workflow, and 14-area porting record) are present; the package workflow remains intentionally blocked on the unpublished uefi-opd2101 tree.",
+  "2027-01-02 (v210-v212): added [kernel.prelink] with scripts/j716f-emit-prelink.py (USB device/host stacks), 15 text_fixups including dyld_shared_cache_arm64.03,35ee3c0,e8079f1a,08008052 fixing the .?123 keyplane bounce-back on 800 pt portrait width, thin-bezel=0, artwork-device-subtype=2732, and formal XNU patch series (sleep, cpu-idle, pmap wimg flush, union refcount, staged apps migrate/containers).",
 ]
 completion = [
   "Official unixnu status resolves the board, sm8250 feed, iPadOS 17.7.11 profile and Stage 1 component set, and porting-record.py validates all 14 areas.",
@@ -86,6 +87,7 @@ findings = [
   "Live firmware inventory found A650 GPU/ZAP files under /vendor/firmware, QCA6390 BDF/firmware under /vendor/firmware_mnt/image/qca6390, NT36523 BOE files under /odm/firmware/tp/21027, and charging/audio files under /odm/firmware; hashes are recorded in proprietary-files.txt.",
   "Stage 1 boot-opd2101-stage1-v2-gz.img (header v2 + gzip(BootShim+FD) + separate dtb_36.dtb) booted cleanly on hardware to the UniXNU built-in menu via TWRP fastbootd (bootloader fastboot is unavailable on this unit; fastbootd rejects fastboot boot). Stock 160 MiB boot backup and 9008 recovery rollback are verified.",
   "A future UEFI DTB must supply the bootloader-visible splash and reserved-memory view; the live hardware FDT is measurement input, not the firmware DTB.",
+  "2027-01-02: board.toml updated with timeout=3, [kernel.prelink] roots, text_fixups (15 entries), thin-bezel=0, artwork-device-subtype=2732; combined boot images (DEFAULT_UEFI=1 SDAM_PROBE=1) verified on hardware through v212.",
 ]
 completion = [
   "uefi-opd2101 builds, publishes a GOP framebuffer and enters DarwinBoot, and the boot image format is accepted by OPPO ABL.",
@@ -125,6 +127,7 @@ findings = [
   "The official base DTB directly identifies kona v2.1 and eight enabled CPU nodes; the DTBO entry identifies the OP5223 board overlay.",
   "Live /sys/devices/soc0 confirms SM8250_AC revision 2.1, soc_id 356 (0x164), product id 0x412 and image_variant OPD2101-user for this exact 8 GB unit.",
   "j716f and alioth demonstrate the SM8250 SMP/EPSS patterns, but their OPP tables and MPIDR bring-up sequencing are not assumed as OPD facts.",
+  "2027-01-02: added opd2101-cpu-idle-mach.patch and opd2101-platform-sleep.patch; hardware boots 8 cores (smp=7/edge=1) with live EPSS scaling verified on v212.",
 ]
 completion = [
   "CPU0 reaches early XNU entry, all eight cores can be brought online with GIC/IPI and timers, and EPSS frequency changes match hardware.",
@@ -167,6 +170,7 @@ findings = [
   "Live /proc/iomem nested reserved union includes runtime kernel code/initrd/allocator ranges (for example 0xa0080000..0xa52cc000 and 0xea000000..0xffc00000) that must NOT be copied as permanent hardware carveouts into UEFI.",
   "kboot_uboot_logmem@9fe00000 (2 MiB, xbluefi-offset=0x1f7000) and ramoops@b0000000 (4 MiB) must be preserved; ramoops is 4 MiB, much larger than j716f 512 KiB.",
   "A local uefi-opd2101 MemoryMapLib skeleton (55 regions, shifted SEC/Stack to 0x9FD00000..0x9FE00000, guarding 0xBBB00000..0xC0000000 and 0xFFC00000..0xFFC20000) passes host-side static overlap verification against dts/opd2101.dts; no UEFI build or runtime map exists yet.",
+  "2027-01-02: dts/opd2101.dts updated alongside opd2101-pmap-batch-wimg-flush.patch; v212 boots with ~7.2 GiB visible VM (free=3273M, avail=5704M).",
 ]
 completion = [
   "The UEFI and ADT memory windows match the measured 8 GB device, all reserved ranges are excluded exactly once, and DRAM/DMA owners receive documented regions.",
@@ -188,7 +192,7 @@ evidence = [
 id = "storage"
 status = "planned"
 components = ["ShengUfs", "RamBlock", "VerifiedRoot", "VirtioMmioBlock"]
-paths = ["board.toml", "dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+paths = ["board.toml", "dts/**", "proprietary-files.txt", "docs/hardware-baseline.md", "scripts/build-opd2101-ufs-probe.py", "package/usb/**", "patches/xnu/opd2101-staged-apps-*.patch", "patches/xnu/opd2101-union-root-checkdirs-refcount.patch"]
 inputs = [
   "UFS host ufshc@1d84000 (0x3000), ICE 0x1d90000 (0x8000), PHY 0x1d87000 (0xe00), 2 lanes and GIC SPI 265 (IRQ 0x109); stock overlay enables UFS nodes and supplies regulator/current overrides.",
   "Live UFS/GPT: six LUNs sda..sdf, all with logical_block_size=physical_block_size=4096 and optimal_io_size=524288.",
@@ -208,6 +212,7 @@ findings = [
   "Measured userdata partition capacity is 243,590,443,008 B (about 226.86 GiB) on this 256 GB SKU; never substitute j716f/alioth LBA values because the geometry differs.",
   "All six UFS LUNs report 4096-byte logical and physical blocks; /proc/partitions reports KiB while sysfs size/blockdev --getsz report 512-byte sectors, a unit trap already verified.",
   "boot and dtbo are single partitions without slot suffix; the device reports no ro.boot.slot_suffix under the unlocked bootloader.",
+  "2027-01-02: scripts/build-opd2101-ufs-probe.py updated; Opd2101UsbStubs.cpp VFS put buffer expanded (160->256) with vn_rdwr loop + VNOP_FSYNC; staged-apps container/migrate and union refcount patches fix widget loading.",
 ]
 completion = [
   "UFS enumerates all required LUNs, read-only APFS root/SystemOS works, and persistent writes are bounded to measured userdata.",
@@ -255,6 +260,7 @@ findings = [
   "Live cmdline resolves the BOE timing ambiguity: the selected node is the non-jw qcom,mdss_dsi_nt36523w_boe_b6_oslo_2560_1600_video; runtime reports 1600x2560 at 120/60 Hz and density 330.",
   "Pixelworks iris5 (I2C 0x26) is a generic OPPO DTBO residue: it appears as 4-0026 with no driver bound and is not an OPD2101 display bridge dependency.",
   "Hardware Stage 1 test confirmed Opd2101InheritedFbDxe inherits the ABL cont_splash 1600x2560 BGRX32 GOP cleanly with legible UniXNU menu output and no panel/TDDI reset, flicker or corruption.",
+  "2027-01-02: updated Opd2101Backlight.cpp, Opd2101LegacyDisplayProbe.cpp and build-opd2101-display-keystore.py; 90/270 deg landscape verified on v211/v212 via OpdRotShadow; stale black SplashBoard snapshots replaced.",
 ]
 completion = [
   "UEFI shows a stable framebuffer, XNU presents a correct 1600x2560 desktop and backlight brightness changes work.",
@@ -275,7 +281,7 @@ evidence = [
 id = "input"
 status = "planned"
 components = []
-paths = ["dts/**", "docs/hardware-baseline.md"]
+paths = ["dts/**", "docs/hardware-baseline.md", "package/input/**", "package/sensors/**"]
 inputs = [
   "Novatek NT36523 touch controller (compatible novatek,nf_nt36523, project_id 0x5223, external name FA261) on qupv3_se14_spi = /soc/spi@880000, 9.6 MHz, 32x50 TX/RX, IRQ TLMM GPIO39, 1600x2560 coords.",
   "Pen support: 4x6 TX/RX, 3200x5120 coordinates, pressure 4096; DTS firmware-data-0 block in overlay fragment 58.",
@@ -300,6 +306,7 @@ findings = [
   "Live input ranges match DTBO: touch 1600x2560 with 10 slots and pen 3200x5120 with pressure up to 4095.",
   "NOFLASH Host-Download + Incell TDDI means touch SRAM firmware is coupled to panel reset/TP-CS; project 21027 contains OPPO NT36523 BOE and Samsung S6SY792 firmware variants, so only BOE firmware matches the live selected panel.",
   "Live getevent proved physical VolUp emits on /dev/input/event0 (qpnp_pon, PM8150 PON_RT_STS 0x0810 bit 1 RESIN_N, active-high) and VolDown emits on /dev/input/event4 (gpio-keys, PM8150 GPIO6 RT_STS 0xC510 bit 0, active-low). GPIO7 read 0x00 in UEFI and blocked arming; Opd2101KeysDxe is now updated to read PON+GPIO6 only (strictly read-only observer).",
+  "2027-01-02: updated Opd2101Touch.cpp/Frame.h, NativeHidInput.cpp, J716fButtons.c, J716fHidInputProbe.cpp, J716fTouchState.cpp and added J716fSmmuBypass.h + package/sensors/* (SLPI/QRTR/FastRPC/Ext4Ro + ALS HID); J716fSlpiProbe.cpp enables 4-way orientation for mode>=2.",
 ]
 completion = [
   "Finger contacts map onto 1600x2560 with stable IDs, release events and pen coordinates are delivered as HID input.",
@@ -320,7 +327,7 @@ evidence = [
 id = "gpu"
 status = "planned"
 components = ["AdrenoFirmware", "AdrenoPM4", "ArmSmmu4K"]
-paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md", "package/gpu/**", "package/video/**", "scripts/patch-adrenometal-rotation.py", ".github/workflows/opd2101-gpu-addon.yml"]
 inputs = [
   "Adreno 650 KGSL at 0x3d00000+0x40000 with GIC SPI 300 (IRQ 0x12c); GMU at 0x3d6a000+0x30000 with PDC cfg 0xb290000+0x10000, PDC seq 0xb490000+0x10000 and IRQs 304/305; GPU SMMU qcom,kgsl-smmu-v2 at 0x3da0000+0x10000.",
   "Live qfprom gpu_speed_bin raw byte = 0x02, thermal-speed-bin = 0x00, gpu_model = Adreno650v3, available frequencies 670/587/525/490/441.6/400/305 MHz, max_gpuclk 670000000, gpu_lm_efuse a3 c4 04 20.",
@@ -341,6 +348,7 @@ findings = [
   "Live device speed-bin is 2, so its maximum GPU clock is 670 MHz (Adreno650v3); hardcoding 587 MHz would be wrong for this unit.",
   "Using A740 register programming or NativeMetal on A650 would target the wrong GPU generation; actual SMMU stream IDs and GPU power votes remain to be verified.",
   "Official firmware files for A650 GMU/SQE/ZAP are present on the device and hashed for later staging.",
+  "2027-01-02: updated J716fGpuProbe.cpp; added scripts/patch-adrenometal-rotation.py and .github/workflows/opd2101-gpu-addon.yml implementing OpdRotShadow (IOSurface logical shadow rotation) for AdrenoMetal; v211/v212 verified 0/90/180/270 rendering with zero MTBL40 refusals. package/video/* Venus probe stays frozen in Stage 1 (do not run video.try).",
 ]
 completion = [
   "Adreno 650 KMD initializes GMU/HFI and SMMU, exposes a working Metal-capable renderer and passes sustained rendering without faults.",
@@ -361,7 +369,7 @@ evidence = [
 id = "network"
 status = "planned"
 components = []
-paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md", "package/wireless/**"]
 inputs = [
   "QCA6390 Wi-Fi/BT combo, CNSS node at 0xb0000000, WLAN enable TLMM GPIO20, BT reset TLMM GPIO21, SW ctrl TLMM GPIO124.",
   "PCIe perst TLMM GPIO79 and wake TLMM GPIO81; BT UART is qupv3_se6_4uart (/soc/qcom,qup_uart@998000) from overlay fragment 60.",
@@ -384,6 +392,7 @@ findings = [
   "Same chipset family as j716f/alioth, but OPPO board-level firmware and regulator/reset sequencing cannot be copied blindly.",
   "OPPO-specific QCA6390 firmware/BDF inventory is now confirmed on the device under firmware_mnt/image/qca6390 and hashed; the exact bdwlan variant selection and BT firmware path still need driver/kernel verification.",
   "The per-device wlan_mac.bin lives on persist and must be provided per device rather than bundled.",
+  "2027-01-02: updated package/wireless/J716fWcnProbe.cpp for QCA6390 bring-up stability.",
 ]
 completion = [
   "Wi-Fi scans and associates reliably, Bluetooth initializes, and both survive reconnect/resume tests.",
@@ -417,6 +426,7 @@ procedure = [
 findings = [
   "OPD2101 device tree contains modem/PIL-related template nodes but the Wi-Fi product does not require cellular bring-up.",
   "Live soc0 reports nmodem_supported=0 and image_variant OPD2101-user; androidboot.baseband=mdm in cmdline is a platform/DT artifact, not evidence of an active cellular SKU. The target remains Wi-Fi-only with no SIM/modem bring-up in scope.",
+  "2027-01-02: board.toml updates do not add cellular/baseband components; OPD2101 remains Wi-Fi-only (not-applicable).",
 ]
 completion = [
   "The record continues to mark cellular out of scope with zero selected components.",
@@ -437,7 +447,7 @@ evidence = [
 id = "audio"
 status = "planned"
 components = []
-paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md", "package/audio/**"]
 inputs = [
   "Four NXP TFA98xx amplifiers (DTB compatible nxp,tfa98xx) at I2C 0x35, 0x34, 0x37, 0x36 on i2c2 = /soc/i2c@990000, with OPPO-private audio-drv routing properties.",
   "oplus,audio-drv names tfa98xx.2-0035/0034/0037/0036 and DAI tfa98xx-aif-2-35/34/37/36 with oplus,speaker-tdm-port-id-flag = 1.",
@@ -457,6 +467,7 @@ procedure = [
 findings = [
   "OPD2101 audio amplifier part (4x TFA98xx) differs materially from j716f (4x CS35L41); the board driver and machine routing cannot be reused unchanged.",
   "Live I2C enumeration confirms all four TFA98xx devices bind the tfa98xx driver at 0x34/0x35/0x36/0x37, and OPPO provides /odm/firmware/tfa98xx.cnt.",
+  "2027-01-02: updated package/audio/J716fAdspProbe.cpp and Opd2101AudioShim.c for ADSP/audio HAL bring-up.",
 ]
 completion = [
   "ADSP starts, TFA98xx devices initialize, and speakers/microphone pass basic playback and capture tests.",
@@ -477,7 +488,7 @@ evidence = [
 id = "power"
 status = "planned"
 components = []
-paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md"]
+paths = ["dts/**", "proprietary-files.txt", "docs/hardware-baseline.md", "package/power/**"]
 inputs = [
   "PM8150/PM8150B/PM8150L/PM8009 PMIC family; SMB5 charger and SC8547 charge pump at I2C 0x6f on qupv3_se13_i2c (/soc/i2c@a94000), IRQ TLMM GPIO51, charging switch1 TLMM GPIO82.",
   "Battery profile 5482924_oppo_oslo_8360mah_averaged_masterslave_nov3rd2021, capacity 8360 mAh, max voltage 0x43e6d0, FG CV threshold 0x10fe, battery id 68 kOhm.",
@@ -499,6 +510,7 @@ findings = [
   "j716f PM8150/SMB5 code gives architectural guidance, but battery data and SC8547 behavior are OPPO-specific.",
   "Live device confirms PMIC/charger I2C devices are bound under the running kernel (sc8547-charger, ktz8866, p9418-charger), and OPPO stores project-specific VOOC and thermal config under /odm/firmware/fastchg/21027.",
   "Battery identity/design values were read live (8431000 uAh design capacity, 4450000 uV max design voltage); runtime charge percentage/current are dynamic and are not fixed hardware parameters.",
+  "2027-01-02: added package/power/J716fPowerControl*, J716fRtc*, J716fSleep*, Opd2101Thermal.cpp and updated J716fBattery.cpp/Board.h; live battery telemetry and RTC verified on v212.",
 ]
 completion = [
   "RTC, power/volume keys, shutdown, battery telemetry and safe charging all match measured hardware behavior.",
@@ -519,7 +531,7 @@ evidence = [
 id = "packaging"
 status = "planned"
 components = ["XnuPrelink"]
-paths = ["board.toml", "scripts/package.sh", "configs/**", "patches/**", "package/**", ".github/workflows/package.yml"]
+paths = ["board.toml", "scripts/package.sh", "scripts/j716f-emit-prelink.py", "scripts/patch-opd2101-mediaserverd.py", "configs/**", "patches/**", "package/**", ".github/workflows/package.yml"]
 inputs = [
   "Official iPadOS 17.7.11 (21H461) IPSW profile provides Apple image identity, prelink roots and trust cache hashes; profile chip_id is 32785 = 0x8011.",
   "scripts/package.sh is copied unchanged from the official Format 2 device template (9,748 B), package/.gitkeep keeps the directory, and .github/workflows/package.yml follows the documented packaging action shape.",
@@ -538,6 +550,7 @@ findings = [
   "Stage 1 uses only generic arm64/SM8250/iPadOS 17 paths, so a full package is expected to fail until the firmware repository, board drivers/firmware and bootimg image contract exist.",
   "Userdata partition geometry is measured and [userdata] is filled; [bootimg.image] deliberately remains unset until uefi-opd2101 is built and a fastboot boot test proves which Android boot header OPPO ABL accepts.",
   "The workflow still intentionally fails on the unpublished OWNER/uefi-opd2101 reference and cannot produce a complete boot.img.",
+  "2027-01-02: added scripts/j716f-emit-prelink.py, scripts/patch-opd2101-mediaserverd.py, package/camera/* and tools/opd2101camhook/opd2101camhook.c; temporary prefs-app debug hunk stripped from opd2101-audio-hal-mount.patch.",
 ]
 completion = [
   "An official package build reproduces a boot.img for the verified OPPO ABL contract and all artifacts are checksummed and documented.",
@@ -577,6 +590,7 @@ findings = [
   "An earlier fastboot getvar attempt correctly returned waiting-for-device because the tablet was actually in ADB mode; no fastboot operation occurred.",
   "The device runs OPD2101_16.0.10.600_OrenjiNeko(CN01) with KernelSU and BakaKernelOPlusLTS 4.19.325, not stock ColorOS 14; /sys/fs/pstore is empty and dmesg only retains a late ring-buffer slice, so early-boot logs remain missing.",
   "Corrected the OPD2101 boot evidence: device is non-A/B, boot=sde11 160 MiB, dtbo=sde19; stock boot header is v2 pagesize 4096 with base 0, kernel_offset 0x8000, ramdisk_offset 0x1000000, tags_offset 0x100, dtb_offset 0x1f00000.",
+  "2027-01-02: added tools/opd2101camhook/opd2101camhook.c for C7a/C7b camera class/method diagnostics and verified v211/v212 USB serial telemetry (info/gpu/touch/snap).",
 ]
 completion = [
   "Each claimed milestone has reproducible commands, a full source revision, logs and an explicit rollback result.",

@@ -107,8 +107,10 @@ extern uint64_t j716f_outside_wcn_dma_size __attribute__((weak));
 
 static uint64_t gJ716fWcnDmaPa = 0ULL;
 static uint64_t gJ716fWcnDmaBytes = 0ULL;
+static constexpr uint64_t kSlpiFastRpcReserveBytes = 0x20000ULL; /* 128 KiB */
+static constexpr uint64_t kVenusHfiReserveBytes = 0x300000ULL; /* 3 MiB, 1 MiB aligned */
 
-extern "C" bool j716f_wcn_dma_arena(uint64_t *outPa, uint64_t *outBytes) {
+static bool ensureJ716fWcnDmaPool() {
     if (!gJ716fWcnDmaPa || !gJ716fWcnDmaBytes) {
         if (&j716f_outside_wcn_dma_base && &j716f_outside_wcn_dma_size &&
             j716f_outside_wcn_dma_base && j716f_outside_wcn_dma_size) {
@@ -118,9 +120,45 @@ extern "C" bool j716f_wcn_dma_arena(uint64_t *outPa, uint64_t *outBytes) {
             return false;
         }
     }
-    if (outPa) *outPa = gJ716fWcnDmaPa;
-    if (outBytes) *outBytes = gJ716fWcnDmaBytes;
     return true;
+}
+
+static bool computeVenusDmaSlice(uint64_t *outPa, uint64_t *outBytes) {
+    if (!ensureJ716fWcnDmaPool()) return false;
+    if (gJ716fWcnDmaBytes <= kSlpiFastRpcReserveBytes) return false;
+    const uint64_t slpiBase = gJ716fWcnDmaPa + gJ716fWcnDmaBytes - kSlpiFastRpcReserveBytes;
+    const uint64_t venusEnd = slpiBase & ~0xFFFFFULL;
+    if (venusEnd < kVenusHfiReserveBytes) return false;
+    const uint64_t venusBase = venusEnd - kVenusHfiReserveBytes;
+    if (venusBase < gJ716fWcnDmaPa + 0x1000000ULL) return false;
+    if (outPa) *outPa = venusBase;
+    if (outBytes) *outBytes = kVenusHfiReserveBytes;
+    return true;
+}
+
+extern "C" bool j716f_wcn_dma_arena(uint64_t *outPa, uint64_t *outBytes) {
+    if (!ensureJ716fWcnDmaPool()) return false;
+    uint64_t venusPa = 0ULL, venusBytes = 0ULL;
+    const uint64_t wcnBytes = computeVenusDmaSlice(&venusPa, &venusBytes)
+                                  ? (venusPa - gJ716fWcnDmaPa)
+                                  : ((gJ716fWcnDmaBytes > 0x1020000ULL)
+                                         ? (gJ716fWcnDmaBytes - kSlpiFastRpcReserveBytes)
+                                         : gJ716fWcnDmaBytes);
+    if (outPa) *outPa = gJ716fWcnDmaPa;
+    if (outBytes) *outBytes = wcnBytes;
+    return true;
+}
+
+extern "C" bool j716f_slpi_dma_arena(uint64_t *outPa, uint64_t *outBytes) {
+    if (!ensureJ716fWcnDmaPool()) return false;
+    if (gJ716fWcnDmaBytes <= 0x1020000ULL) return false;
+    if (outPa) *outPa = gJ716fWcnDmaPa + gJ716fWcnDmaBytes - kSlpiFastRpcReserveBytes;
+    if (outBytes) *outBytes = kSlpiFastRpcReserveBytes;
+    return true;
+}
+
+extern "C" bool j716f_venus_dma_arena(uint64_t *outPa, uint64_t *outBytes) {
+    return computeVenusDmaSlice(outPa, outBytes);
 }
 extern volatile uint32_t native_adreno_pool_state[12] __attribute__((weak));
 extern volatile uint32_t native_adreno_pool_fallbacks[8] __attribute__((weak));
@@ -1210,7 +1248,8 @@ void publishA650MetalAccelerator() {
         "CollectionsPoste,PridePosterExten,KaleidoscopePost,AegirPoster,UnityPosterExten,"
         "GradientPosterEx,EmojiPosterExten,PhotosUIService,Spotlight,"
         "MobileNotes,MobileTimer,MobileCal,Weather,Files,Maps,Books,Music,Tips,Reminders,"
-        "Contacts,Shortcuts");
+        "Contacts,Shortcuts,InputUI,kbd,TextInputUI,EmojiFoundation,ChronoCore,"
+        "WidgetKit,SearchUI,CoreServicesUIAg,AppStore,SafariViewServic,ScreenshotServic");
     if (!accel->attach(IOService::getPlatform())) {
         accel->release();
         snprintf(row, cap, "METAL attach_err");
@@ -1910,10 +1949,11 @@ void gpuDcvsThread(void *, wait_result_t) {
 }
 
 void startA650GpuDcvs() {
-    unsigned dcvs = 0u;
-    const bool enabled = (PE_parse_boot_argn("gpu-dcvs", &dcvs, sizeof(dcvs)) && dcvs != 0u) ||
-                         (PE_parse_boot_argn("j716f-gpu-dcvs", &dcvs, sizeof(dcvs)) && dcvs != 0u);
-    if (!enabled || !gColdOk || !j716f_gpu_gx.gx_on || !gGmuWin[A650GmuCore]) return;
+    unsigned dcvs = 1u;
+    (void)PE_parse_boot_argn("gpu-dcvs", &dcvs, sizeof(dcvs));
+    unsigned jDcvs = dcvs;
+    if (PE_parse_boot_argn("j716f-gpu-dcvs", &jDcvs, sizeof(jDcvs))) dcvs = jDcvs;
+    if (dcvs == 0u || !gColdOk || !j716f_gpu_gx.gx_on || !gGmuWin[A650GmuCore]) return;
     if (__atomic_exchange_n(&gDcvsStarted, 1u, __ATOMIC_ACQ_REL) != 0u) return;
     thread_t th = nullptr;
     if (kernel_thread_start(gpuDcvsThread, nullptr, &th) == KERN_SUCCESS && th) {

@@ -1,0 +1,28 @@
+--- a/osfmk/arm/pmap/pmap.c
++++ b/osfmk/arm/pmap/pmap.c
+@@ -10816,7 +10816,11 @@
+ 				pmap_update_pp_attr_wimg_bits_locked(pai, cacheattr);
+ 			}
+ 
+-			if (wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) {
++			if ((wimg_bits_new == VM_WIMG_RT && wimg_bits_prev != VM_WIMG_RT) ||
++			    ((wimg_bits_prev != wimg_bits_new) &&
++			    ((wimg_bits_prev == VM_WIMG_COPYBACK) ||
++			    ((wimg_bits_prev == VM_WIMG_INNERWBACK) && (wimg_bits_new != VM_WIMG_COPYBACK)) ||
++			    ((wimg_bits_prev == VM_WIMG_WTHRU) && (wimg_bits_new != VM_WIMG_COPYBACK) && (wimg_bits_new != VM_WIMG_INNERWBACK))))) {
+ 				rt_cache_flush_pass_needed = true;
+ 			}
+ 
+@@ -10944,7 +10948,11 @@
+ 				panic("%s: page is not managed; addr: 0x%016llx", __func__, paddr);
+ 			}
+ 
+-			CleanPoC_DcacheRegion_Force_nopreempt_nohid(phystokv(paddr), PAGE_SIZE);
++			if ((cacheattr & VM_WIMG_MASK) == VM_WIMG_RT) {
++				CleanPoC_DcacheRegion_Force_nopreempt_nohid(phystokv(paddr), PAGE_SIZE);
++			} else {
++				pmap_sync_page_attributes_phys(user_page_list[page_index].phys_addr);
++			}
+ 
+ 			page_index++;
+ 
