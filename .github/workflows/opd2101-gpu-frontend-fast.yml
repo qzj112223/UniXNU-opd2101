@@ -119,22 +119,38 @@ jobs:
           gh run download 53307165509 -R "${{ github.repository }}" -n opd2101-gpu-addon-rot-ios17 -D prev-bundle
           ls -lh prev-bundle/ prev-bundle/NativeAdrenoMetal.bundle/
 
-      - name: Fetch Mesa Vulkan headers only (sparse)
+      - name: Fetch Mesa Vulkan headers only (archive / sparse)
         working-directory: UniXNU
         run: |
           python3 - <<'PY'
-          import json, subprocess
+          import json, subprocess, tarfile, urllib.request
           from pathlib import Path
           root = Path.cwd()
           pins = json.loads((root / 'scripts/data/adreno-compiler-inputs.json').read_text())
+          commit = pins['mesa']['commit']
           mesa_dir = root / '.cache/mesa-work'
           mesa_dir.mkdir(parents=True, exist_ok=True)
-          subprocess.run(['git', 'init', '-q', str(mesa_dir)], check=True)
-          mirror = pins['mesa'].get('mirror', pins['mesa']['repository'])
-          subprocess.run(['git', '-C', str(mesa_dir), 'fetch', '--depth=1', mirror, pins['mesa']['commit']], check=True)
-          subprocess.run(['git', '-C', str(mesa_dir), 'checkout', '--detach', 'FETCH_HEAD', '--', 'include'], check=True)
+          url = f'https://gitlab.freedesktop.org/mesa/mesa/-/archive/{commit}/mesa-{commit}.tar.gz?path=include'
+          try:
+              tgz = root / '.cache/mesa-include.tar.gz'
+              subprocess.run(['curl', '-fsSL', '--retry', '4', '--retry-delay', '2', url, '-o', str(tgz)], check=True)
+              with tarfile.open(tgz, 'r:gz') as tf:
+                  for m in tf.getmembers():
+                      parts = m.name.split('/', 1)
+                      if len(parts) == 2 and parts[1].startswith('include/'):
+                          m.name = parts[1]
+                          tf.extract(m, mesa_dir)
+              tgz.unlink(missing_ok=True)
+          except Exception as exc:
+              print('Archive fallback triggered:', exc)
+              subprocess.run(['git', 'init', '-q', str(mesa_dir)], check=True)
+              subprocess.run(['git', '-C', str(mesa_dir), 'sparse-checkout', 'init', '--cone'], check=True)
+              subprocess.run(['git', '-C', str(mesa_dir), 'sparse-checkout', 'set', 'include'], check=True)
+              repo = pins['mesa']['repository']
+              subprocess.run(['git', '-C', str(mesa_dir), 'fetch', '--depth=1', '--filter=blob:none', repo, commit], check=True)
+              subprocess.run(['git', '-C', str(mesa_dir), 'checkout', '--detach', 'FETCH_HEAD'], check=True)
           assert (mesa_dir / 'include/vulkan/vulkan.h').is_file(), 'vulkan.h missing'
-          print('PASS: fetched Mesa include/vulkan headers')
+          print('PASS: fetched Mesa include/vulkan headers for', commit[:12])
           PY
 
       - name: Apply J716F baseline + OpdRotShadow v3 patches
