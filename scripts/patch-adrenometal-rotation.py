@@ -333,6 +333,11 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
   NBLOG(@"native-metal: rot-shadow wb id=%u m=%u f=%lluus r=%lluus",
         surfaceID, (unsigned)rotMode, (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1));
 }
+- (void)flushShadowCache {
+ if (!kSurfaceFlush || !_buffer) return;
+ uint8_t *lp = (uint8_t *)nmb_buffer_contents(_buffer.handle);
+ if (lp) sys_dcache_flush(lp, logSize);
+}
 - (void)syncFromPhysical:(BOOL)force {
  std::unique_lock<std::mutex> guard(lock);
  cv.wait_for(guard, std::chrono::milliseconds(1500), [&]() {
@@ -502,6 +507,7 @@ def patch_text(src: str) -> str:
         "- (void)writebackToPhysical;\n"
         "- (void)acquireForWrite:(BOOL)forWrite;\n"
         "- (void)releaseForWrite:(BOOL)forWrite commitOk:(BOOL)commitOk;\n"
+        "- (void)flushShadowCache;\n"
         "@end\n"
         "@interface NBTexture : NBObject",
         "nbtexture_fwd_shadow",
@@ -562,7 +568,7 @@ def patch_text(src: str) -> str:
         " if(_rotShadow) {\n"
         "  OpdRotShadow *rs=(OpdRotShadow *)_rotShadow;\n"
         "  [rs acquireForWrite:NO];\n"
-        "  if(kSurfaceFlush){uint8_t *lp=(uint8_t *)nmb_buffer_contents(rs.buffer.handle);if(lp)sys_dcache_flush(lp,rs->logSize);}\n"
+        "  [rs flushShadowCache];\n"
         "  const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};\n"
         "  const uint64_t length=(r.size.depth>1?image*(r.size.depth-1):0)+row*r.size.height;\n"
         "  if(!nmb_texture_get_bytes(_handle,bytes,row,image,length,region,level,slice))NBLOG(@\"native-metal: getBytes refused: %@\",lastError());\n"
