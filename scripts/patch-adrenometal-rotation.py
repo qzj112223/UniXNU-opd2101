@@ -285,23 +285,6 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
  }
 }
 
-@interface OpdRotShadow : NSObject {
-@public
- std::mutex lock;
- uint32_t surfaceID;
- uint32_t bpp;
- uint8_t rotMode;
- size_t physOffset, physBpr, physW, physH;
- size_t logBpr, logW, logH, logSize;
- uint32_t lastSeed;
- bool valid;
-}
-@property(nonatomic,strong) NBBuffer *buffer;
-@property(nonatomic) IOSurfaceRef surface;
-- (void)syncFromPhysical:(BOOL)force;
-- (void)writebackToPhysical;
-@end
-
 @implementation OpdRotShadow
 - (void)dealloc {
  if (_surface) { CFRelease(_surface); _surface = nullptr; }
@@ -313,7 +296,7 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
  if (!force && valid && seed == lastSeed) return;
  uint8_t *logPtr = (uint8_t *)nmb_buffer_contents(_buffer.handle);
  if (!logPtr) return;
- if (IOSurfaceLock(_surface, kIOSurfaceLockReadOnly, nullptr) != kIOReturnSuccess) return;
+ if (IOSurfaceLock(_surface, kIOSurfaceLockReadOnly, nullptr) != 0) return;
  const uint8_t *physBase = (const uint8_t *)IOSurfaceGetBaseAddress(_surface);
  const size_t allocSize = IOSurfaceGetAllocSize(_surface);
  const size_t need = physOffset + (physH - 1u) * physBpr + physW * bpp;
@@ -329,7 +312,7 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
  std::lock_guard<std::mutex> guard(lock);
  uint8_t *logPtr = (uint8_t *)nmb_buffer_contents(_buffer.handle);
  if (!logPtr) return;
- if (IOSurfaceLock(_surface, 0, nullptr) != kIOReturnSuccess) return;
+ if (IOSurfaceLock(_surface, 0, nullptr) != 0) return;
  uint8_t *physBase = (uint8_t *)IOSurfaceGetBaseAddress(_surface);
  const size_t allocSize = IOSurfaceGetAllocSize(_surface);
  const size_t need = physOffset + (physH - 1u) * physBpr + physW * bpp;
@@ -435,7 +418,29 @@ def patch_text(src: str) -> str:
         "helper_anchor",
     )
 
-    # 2. Add rotShadow / rotDescRotation properties on NBTexture
+    # 2. Add forward declaration of OpdRotShadow + rotShadow / rotDescRotation properties on NBTexture
+    src = replace_once(
+        src,
+        "@interface NBTexture : NBObject",
+        "@interface OpdRotShadow : NSObject {\n"
+        "@public\n"
+        " std::mutex lock;\n"
+        " uint32_t surfaceID;\n"
+        " uint32_t bpp;\n"
+        " uint8_t rotMode;\n"
+        " size_t physOffset, physBpr, physW, physH;\n"
+        " size_t logBpr, logW, logH, logSize;\n"
+        " uint32_t lastSeed;\n"
+        " bool valid;\n"
+        "}\n"
+        "@property(nonatomic,strong) NBBuffer *buffer;\n"
+        "@property(nonatomic) IOSurfaceRef surface;\n"
+        "- (void)syncFromPhysical:(BOOL)force;\n"
+        "- (void)writebackToPhysical;\n"
+        "@end\n"
+        "@interface NBTexture : NBObject",
+        "nbtexture_fwd_shadow",
+    )
     src = replace_once(
         src,
         "@property(nonatomic) BOOL hasSurfaceSeed;\n- (void)countUse;\n@end",
