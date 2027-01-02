@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   build-gpu-addon:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
     steps:
       - name: Checkout UniXNU-opd2101 (rotation patch script)
