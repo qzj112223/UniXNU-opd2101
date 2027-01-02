@@ -91,7 +91,11 @@ jobs:
         id: bridge_cache
         uses: actions/cache/restore@v4
         with:
-          path: UniXNU/build/adreno-metal-bridge/ios
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            UniXNU/build/adreno-metal-bridge/ios
           key: opd2101-gpu-bridge-macOS-1.98.0-13774047-a650-rot-v1
           restore-keys: |
             opd2101-gpu-bridge-macOS-1.98.0-13774047-
