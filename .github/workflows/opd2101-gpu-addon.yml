@@ -8,11 +8,6 @@ name: OPD2101 GPU Addon (iOS 17 Turnip + AdrenoMetal + Rotation)
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/opd2101-gpu-addon.yml"
-      - "scripts/patch-adrenometal-rotation.py"
 
 permissions:
   contents: read
@@ -23,7 +18,7 @@ concurrency:
 
 jobs:
   build-gpu-addon:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 90
     steps:
       - name: Checkout UniXNU-opd2101 (rotation patch script)

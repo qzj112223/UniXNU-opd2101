@@ -1,0 +1,371 @@
+name: OPD2101 GPU Frontend Fast Link (Zero-Brew Intel macOS)
+
+# Fast-relinks NativeAdrenoMetal.bundle for arm64-apple-ios17.0 in ~60s by reusing:
+#   - the prebuilt Rust bridge static archive from Actions cache
+#     (opd2101-gpu-bridge-macOS-1.98.0-13774047-a650-rot-v1)
+#   - the prebuilt/signed Turnip dylib from artifact 18469837452 (run 53307165509)
+#   - smoke shader header generated on ubuntu-latest (no Homebrew on Intel macOS)
+# Only rebuilds AdrenoPM4.c + NativeAdrenoMetalPlugin.mm + NativeBridgeMetalFrontend.mm.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/opd2101-gpu-frontend-fast.yml"
+      - "scripts/patch-adrenometal-rotation.py"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: opd2101-gpu-frontend-fast-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  prep-shaders:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout UniXNU core (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          path: UniXNU
+
+      - name: Init AdrenoMetal submodule
+        working-directory: UniXNU
+        run: git submodule update --init --depth 1 drivers/AdrenoMetal
+
+      - name: Generate NativeTurnipShaders.h on Linux
+        working-directory: UniXNU
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends glslc spirv-tools
+          python3 scripts/gen-turnip-smoke-shaders.py
+          ls -lh build/turnip-smoke/NativeTurnipShaders.h
+
+      - name: Upload smoke shader header
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2101-turnip-smoke-h
+          retention-days: 3
+          if-no-files-found: error
+          path: UniXNU/build/turnip-smoke/NativeTurnipShaders.h
+
+  link-frontend:
+    needs: prep-shaders
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Checkout UniXNU-opd2101 (rotation patch script)
+        uses: actions/checkout@v4
+        with:
+          path: opd2101
+          persist-credentials: false
+
+      - name: Checkout UniXNU core (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: UniXNU/UniXNU
+          ref: 137740473de6ce9026484f69eb3c5d1703cf77ee
+          path: UniXNU
+
+      - name: Init required submodules
+        working-directory: UniXNU
+        run: |
+          git submodule update --init --depth 1 \
+            drivers/Adreno740 \
+            drivers/AdrenoMetal \
+            kits/AdrenoPM4
+
+      - name: Download smoke shader header
+        uses: actions/download-artifact@v4
+        with:
+          name: opd2101-turnip-smoke-h
+          path: UniXNU/build/turnip-smoke
+
+      - name: Restore cached Rust Metal bridge (libadreno_metal_bridge.a)
+        id: bridge_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: UniXNU/build/adreno-metal-bridge/ios
+          key: opd2101-gpu-bridge-macOS-1.98.0-13774047-a650-rot-v1
+          restore-keys: |
+            opd2101-gpu-bridge-macOS-1.98.0-13774047-
+
+      - name: Verify bridge cache hit
+        working-directory: UniXNU
+        run: |
+          test -f build/adreno-metal-bridge/ios/libadreno_metal_bridge.a || {
+            echo "ERROR: libadreno_metal_bridge.a missing from cache (hit=${{ steps.bridge_cache.outputs.cache-hit }})" >&2
+            ls -la build/adreno-metal-bridge/ios 2>/dev/null || true
+            exit 1
+          }
+          ls -lh build/adreno-metal-bridge/ios/libadreno_metal_bridge.a
+          file build/adreno-metal-bridge/ios/libadreno_metal_bridge.a || true
+
+      - name: Download Turnip dylib from v213 artifact (run 53307165509)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p prev-bundle
+          gh run download 53307165509 -R "${{ github.repository }}" -n opd2101-gpu-addon-rot-ios17 -D prev-bundle
+          ls -lh prev-bundle/ prev-bundle/NativeAdrenoMetal.bundle/
+
+      - name: Fetch Mesa Vulkan headers only (sparse)
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          import json, subprocess
+          from pathlib import Path
+          root = Path.cwd()
+          pins = json.loads((root / 'scripts/data/adreno-compiler-inputs.json').read_text())
+          mesa_dir = root / '.cache/mesa-work'
+          mesa_dir.mkdir(parents=True, exist_ok=True)
+          subprocess.run(['git', 'init', '-q', str(mesa_dir)], check=True)
+          mirror = pins['mesa'].get('mirror', pins['mesa']['repository'])
+          subprocess.run(['git', '-C', str(mesa_dir), 'fetch', '--depth=1', mirror, pins['mesa']['commit']], check=True)
+          subprocess.run(['git', '-C', str(mesa_dir), 'checkout', '--detach', 'FETCH_HEAD', '--', 'include'], check=True)
+          assert (mesa_dir / 'include/vulkan/vulkan.h').is_file(), 'vulkan.h missing'
+          print('PASS: fetched Mesa include/vulkan headers')
+          PY
+
+      - name: Apply J716F baseline + OpdRotShadow v3 patches
+        working-directory: UniXNU
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          p = Path('drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm')
+          txt = p.read_text()
+          old = "#if !TARGET_OS_OSX\n        // The stored option values and the framebuffer branch are addresses of iPadOS 27's QuartzCore (24A446)."
+          new = "#if !TARGET_OS_OSX && __has_feature(ptrauth_calls)\n        // The stored option values and the framebuffer branch are addresses of iPadOS 27's QuartzCore (24A446)."
+          assert old in txt
+          txt = txt.replace(old, new, 1)
+          hook_old = "        gpu->mark(0x6802);\n"
+          hook_new = (
+              "        gpu->mark(0x6802);\n"
+              "        static Gpu *gRenderGpu;\n"
+              "        gRenderGpu = gpu;\n"
+              "        native_bridge_metal_problem_hook = [](const char *problem) {\n"
+              "            if (!gRenderGpu || !problem) return;\n"
+              "            streamText(*gRenderGpu, problem);\n"
+              "            const size_t len = strlen(problem);\n"
+              "            if (len > 63) streamText7(*gRenderGpu, problem + 63);\n"
+              "            for (unsigned r = 0; r < 8 && r * 90 < len; ++r) {\n"
+              "                const char *seg = problem + r * 90;\n"
+              "                const size_t slen = strnlen(seg, 90);\n"
+              "                gRenderGpu->mark(0xC000u | (40u + r));\n"
+              "                for (size_t i = 0; i < slen; i += 2) {\n"
+              "                    const unsigned a = (unsigned char)seg[i] & 0x7fu;\n"
+              "                    const unsigned b = (i + 1 < slen) ? ((unsigned char)seg[i + 1] & 0x7fu) : 0u;\n"
+              "                    gRenderGpu->mark(0x8000u | (a << 7) | b);\n"
+              "                }\n"
+              "            }\n"
+              "        };\n"
+          )
+          assert hook_old in txt
+          p.write_text(txt.replace(hook_old, hook_new, 1))
+
+          fe = Path('drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm')
+          fe_txt = fe.read_text()
+          fe_old = " if(scope&~(MTLBarrierScopeBuffers|MTLBarrierScopeTextures|MTLBarrierScopeRenderTargets)) {"
+          fe_new = (
+              "#if TARGET_OS_OSX\n"
+              " const NSUInteger allowedScope=MTLBarrierScopeBuffers|MTLBarrierScopeTextures|MTLBarrierScopeRenderTargets;\n"
+              "#else\n"
+              " const NSUInteger allowedScope=MTLBarrierScopeBuffers|MTLBarrierScopeTextures|(1UL<<2);\n"
+              "#endif\n"
+              " if(scope&~allowedScope) {"
+          )
+          if fe_old in fe_txt:
+              fe_txt = fe_txt.replace(fe_old, fe_new, 1)
+          stderr_old = " const bool renderStderr=diagOn() && nativeIsRenderServer();\n"
+          assert stderr_old in fe_txt
+          fe_txt = fe_txt.replace(stderr_old, " const bool renderStderr=false;\n", 1)
+          fp_old = "static char gFirstProblem[200];\n"
+          assert fp_old in fe_txt
+          fe_txt = fe_txt.replace(fp_old, "static char gFirstProblem[720];\n", 1)
+          trace_old = "  for(uint64_t part=0;part<2 && part*88<length;++part) {\n"
+          assert trace_old in fe_txt
+          fe_txt = fe_txt.replace(trace_old, "  for(uint64_t part=0;part<6 && part*88<length;++part) {\n", 1)
+          pl_old = (
+              "- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values error:(NSError **)error {\n"
+              " return [self nb_newFunctionWithName:name constantValues:values zeroRest:NO error:error];\n"
+              "}\n"
+          )
+          pl_new = pl_old + (
+              "- (id<MTLFunction>)newFunctionWithName:(NSString *)name constantValues:(MTLFunctionConstantValues *)values pipelineLibrary:(id)pipelineLibrary error:(NSError **)error {\n"
+              " (void)pipelineLibrary;\n"
+              " return [self nb_newFunctionWithName:name constantValues:values zeroRest:NO error:error];\n"
+              "}\n"
+          )
+          assert pl_old in fe_txt
+          fe_txt = fe_txt.replace(pl_old, pl_new, 1)
+          rp_desc_old = (
+              '  if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline descriptor refused (vertex %@, fragment %@): %@",d.vertexFunction.name,\n'
+              '                               d.fragmentFunction.name,error?(*error).localizedDescription:@"?");\n'
+          )
+          assert rp_desc_old in fe_txt
+          fe_txt = fe_txt.replace(
+              rp_desc_old,
+              rp_desc_old + '  noteProblem([NSString stringWithFormat:@"rp-desc %@: %@",renderDumpInfo(d),error?(*error).localizedDescription:@"?"]);\n',
+              1,
+          )
+          xr_old = (
+              ' for(unsigned i=0;i<8;i++) {\n'
+              '  MTLRenderPipelineColorAttachmentDescriptor *a=d.colorAttachments[i];\n'
+              '  p->colors[i]={(uint64_t)a.pixelFormat,(uint64_t)a.writeMask,(uint64_t)a.blendingEnabled,(uint64_t)a.sourceRGBBlendFactor,(uint64_t)a.destinationRGBBlendFactor,\n'
+              '      (uint64_t)a.rgbBlendOperation,(uint64_t)a.sourceAlphaBlendFactor,(uint64_t)a.destinationAlphaBlendFactor,(uint64_t)a.alphaBlendOperation};\n'
+              ' }\n'
+          )
+          xr_new = (
+              ' for(unsigned i=0;i<8;i++) {\n'
+              '  MTLRenderPipelineColorAttachmentDescriptor *a=d.colorAttachments[i];\n'
+              '  uint64_t fmt=(uint64_t)a.pixelFormat;\n'
+              '  if(fmt>=550 && fmt<=555)fmt=(uint64_t)MTLPixelFormatRGBA16Float;\n'
+              '  p->colors[i]={fmt,(uint64_t)a.writeMask,(uint64_t)a.blendingEnabled,(uint64_t)a.sourceRGBBlendFactor,(uint64_t)a.destinationRGBBlendFactor,\n'
+              '      (uint64_t)a.rgbBlendOperation,(uint64_t)a.sourceAlphaBlendFactor,(uint64_t)a.destinationAlphaBlendFactor,(uint64_t)a.alphaBlendOperation};\n'
+              ' }\n'
+          )
+          assert xr_old in fe_txt
+          fe_txt = fe_txt.replace(xr_old, xr_new, 1)
+          rp_why_old = (
+              '  NSString *why=[NSString stringWithFormat:@"%@ | frag %@ linked %lu stitched %u/%u compiler %s",lastError(),d.fragmentFunction.name,\n'
+              '      (unsigned long)d.fragmentLinkedFunctions.functions.count,gStitchMade.load(),gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];\n'
+          )
+          rp_why_new = (
+              '  NSString *why=[NSString stringWithFormat:@"%@ | desc %@ | linked %lu stitched %u/%u compiler %s",lastError(),renderDumpInfo(d),\n'
+              '      (unsigned long)d.fragmentLinkedFunctions.functions.count,gStitchMade.load(),gStitchMade.load()+gStitchFailed.load(),gCompilerLoaded];\n'
+          )
+          assert rp_why_old in fe_txt
+          fe_txt = fe_txt.replace(rp_why_old, rp_why_new, 1)
+          rp_old = '  if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);else noteProblem([@"render pipeline: " stringByAppendingString:why]);\n'
+          assert rp_old in fe_txt
+          fe.write_text(fe_txt.replace(
+              rp_old,
+              '  if(told.fetch_add(1)<64)NBLOG(@"native-metal: render pipeline refused: %@",why);\n  noteProblem([@"rp: " stringByAppendingString:why]);\n',
+              1,
+          ))
+          print('PASS: J716F baseline patches applied')
+          PY
+          python3 ../opd2101/scripts/patch-adrenometal-rotation.py drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm
+
+      - name: Compile, link, and 4K-sign NativeAdrenoMetal.bundle (zero brew)
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, plistlib, re, shutil, subprocess
+          from pathlib import Path
+
+          root = Path('UniXNU')
+          prev = Path('prev-bundle')
+          out = Path('out/opd2101-gpu-addon')
+          bundle = out / 'NativeAdrenoMetal.bundle'
+          if out.exists():
+              shutil.rmtree(out)
+          bundle.mkdir(parents=True)
+
+          sdk = subprocess.check_output(['xcrun', '--sdk', 'iphoneos', '--show-sdk-path'], text=True).strip()
+          print('iPhoneOS SDK:', sdk)
+          source_hash = hashlib.sha256()
+          for path in sorted((root / 'drivers/AdrenoMetal').rglob('*')):
+              if path.is_file() and '.git' not in path.parts and path.relative_to(root / 'drivers/AdrenoMetal').parts[0] != 'tools' and path.suffix in ('.h', '.mm', '.cpp', '.rs', '.patch'):
+                  source_hash.update(str(path.relative_to(root / 'drivers/AdrenoMetal')).encode())
+                  source_hash.update(path.read_bytes())
+          metal_build_id = source_hash.hexdigest()
+
+          prev_trust = json.loads((prev / 'trust.json').read_text())
+          prev_meta = json.loads((prev / 'gpu-build.json').read_text())
+          prev_meta['metal_source_sha256'] = metal_build_id
+          (bundle / 'gpu-build.json').write_text(json.dumps(prev_meta, indent=2) + '\n')
+          (out / 'gpu-build.json').write_text(json.dumps(prev_meta, indent=2) + '\n')
+
+          base = ['xcrun', 'clang', '-target', 'arm64-apple-ios17.0', '-isysroot', sdk, '-O2', '-g',
+                  '-Wall', '-Wextra', '-Werror', '-fstack-protector-strong',
+                  '-DNATIVE_METAL_BUILD_ID="' + metal_build_id + '"']
+          pm4 = out / 'AdrenoPM4.o'
+          subprocess.run([*base, '-std=c11', '-c', str(root / 'kits/AdrenoPM4/AdrenoPM4.c'), '-o', str(pm4)], check=True)
+
+          bridge = root / 'build/adreno-metal-bridge/ios/libadreno_metal_bridge.a'
+          exe = bundle / 'NativeAdrenoMetal'
+          subprocess.run([
+              'xcrun', 'clang++', *base[2:], '-std=c++17', '-fobjc-arc', '-Wno-deprecated-declarations', '-bundle',
+              '-I', str(root / 'drivers/Adreno740'),
+              '-I', str(root / 'kits/AdrenoPM4'),
+              '-I', str(root / '.cache/mesa-work/include'),
+              '-I', str(root / 'build/turnip-smoke'),
+              '-x', 'objective-c++',
+              str(root / 'drivers/AdrenoMetal/NativeAdrenoMetalPlugin.mm'),
+              str(root / 'drivers/AdrenoMetal/NativeBridgeMetalFrontend.mm'),
+              '-x', 'none', str(pm4), str(bridge),
+              '-Wl,-dead_strip', '-lobjc', '-framework', 'Foundation', '-framework', 'Metal', '-framework', 'IOSurface',
+              '-o', str(exe),
+          ], check=True)
+          subprocess.run(['strip', '-x', str(exe)], check=True)
+          dsym = bundle / 'NativeAdrenoMetal.dSYM'
+          if dsym.exists():
+              shutil.rmtree(dsym)
+          pm4.unlink(missing_ok=True)
+
+          # Reuse already-stripped, self-bound, 4K-signed Turnip dylib from v213.
+          turnip_src = prev / 'NativeAdrenoMetal.bundle/libvulkan_freedreno.dylib'
+          turnip_dst = bundle / 'libvulkan_freedreno.dylib'
+          shutil.copyfile(turnip_src, turnip_dst)
+          turnip_detail = subprocess.run(['codesign', '--display', '--verbose=4', str(turnip_dst)], capture_output=True, text=True, check=True).stderr
+          turnip_cdhash = re.search(r'^CDHash=([a-f0-9]{40})$', turnip_detail, re.M)[1]
+          assert turnip_cdhash == prev_trust['turnip_cdhash'], f'turnip cdhash mismatch: {turnip_cdhash}'
+          assert re.search(r'^Page size=4096$', turnip_detail, re.M)
+
+          (bundle / 'Info.plist').write_bytes(plistlib.dumps(dict(
+              CFBundleIdentifier='org.blu-sharky.NativeAdrenoMetal',
+              CFBundleExecutable='NativeAdrenoMetal',
+              CFBundlePackageType='BNDL',
+              CFBundleVersion='1',
+              CFBundleShortVersionString='1',
+              NSPrincipalClass='NativeAdrenoMetalDevice',
+              MinimumOSVersion='17.0',
+          ), fmt=plistlib.FMT_XML))
+          subprocess.run(['codesign', '--force', '--sign', '-', '--pagesize', '4096',
+                          '--identifier', 'org.blu-sharky.NativeAdrenoMetal', str(bundle)], check=True)
+          subprocess.run(['codesign', '--verify', '--strict', str(bundle)], check=True)
+          detail = subprocess.run(['codesign', '--display', '--verbose=4', str(bundle)], capture_output=True, text=True, check=True).stderr
+          cdhash = re.search(r'^CDHash=([a-f0-9]{40})$', detail, re.M)[1]
+          assert re.search(r'^Page size=4096$', detail, re.M)
+          hdr = exe.read_bytes()[:16]
+          magic, cputype, subtype = int.from_bytes(hdr[0:4], 'little'), int.from_bytes(hdr[4:8], 'little'), int.from_bytes(hdr[8:12], 'little')
+          assert (magic, cputype, subtype & 0xffffff) == (0xfeedfacf, 0x100000c, 0), f'unexpected Mach-O: {(hex(magic), hex(cputype), subtype)}'
+
+          trust = dict(
+              cdhash=cdhash,
+              daemon_cdhash=prev_trust['daemon_cdhash'],
+              turnip_cdhash=turnip_cdhash,
+              bundle='NativeAdrenoMetal.bundle',
+              executable_bytes=exe.stat().st_size,
+              purpose='owner-built plugin (fast frontend relink); trusted only through an extra owner trust module',
+          )
+          (out / 'trust.json').write_text(json.dumps(trust, indent=2) + '\n')
+          lines = []
+          for fn in ('trust.json', 'gpu-build.json'):
+              h = hashlib.sha256((out / fn).read_bytes()).hexdigest()
+              lines.append(f'{h}  {fn}')
+          (out / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n')
+          print('PASS: Fast-linked NativeAdrenoMetal.bundle cdhash=', cdhash, 'turnip=', turnip_cdhash, 'size=', exe.stat().st_size)
+          PY
+          cat out/opd2101-gpu-addon/SHA256SUMS.txt
+          cat out/opd2101-gpu-addon/trust.json
+          ls -lh out/opd2101-gpu-addon/NativeAdrenoMetal.bundle/
+
+      - name: Upload fast-linked OPD2101 iOS 17 GPU bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: opd2101-gpu-addon-rot-ios17
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            out/opd2101-gpu-addon/trust.json
+            out/opd2101-gpu-addon/gpu-build.json
+            out/opd2101-gpu-addon/SHA256SUMS.txt
+            out/opd2101-gpu-addon/NativeAdrenoMetal.bundle/**
