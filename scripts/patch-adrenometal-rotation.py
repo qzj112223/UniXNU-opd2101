@@ -17,10 +17,11 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-MARKER = "OPD2101_ADRN_ROT_SHADOW_V1"
+MARKER = "OPD2101_ADRN_ROT_SHADOW_V2"
 
 HELPER_BLOCK = r"""
-// === OPD2101_ADRN_ROT_SHADOW_V1: MTLTextureDescriptor.rotation CPU shadow support ===
+// === OPD2101_ADRN_ROT_SHADOW_V2: MTLTextureDescriptor.rotation CPU shadow support ===
+#include <chrono>
 #if defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -289,9 +290,8 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
 - (void)dealloc {
  if (_surface) { CFRelease(_surface); _surface = nullptr; }
 }
-- (void)syncFromPhysical:(BOOL)force {
+- (void)syncFromPhysicalLocked:(BOOL)force {
  if (!_surface || !_buffer) return;
- std::lock_guard<std::mutex> guard(lock);
  const uint32_t seed = IOSurfaceGetSeed(_surface);
  if (!force && valid && seed == lastSeed) return;
  uint8_t *logPtr = (uint8_t *)nmb_buffer_contents(_buffer.handle);
@@ -302,16 +302,20 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
  const size_t need = physOffset + (physH - 1u) * physBpr + physW * bpp;
  if (physBase && need <= allocSize) {
   opdRotUploadPlane(physBase + physOffset, physBpr, logPtr, logBpr, logW, logH, physW, physH, bpp, rotMode);
+  if (kSurfaceFlush) sys_dcache_flush(logPtr, logSize);
   valid = true;
   lastSeed = IOSurfaceGetSeed(_surface);
  }
  IOSurfaceUnlock(_surface, kIOSurfaceLockReadOnly, nullptr);
 }
-- (void)writebackToPhysical {
+- (void)writebackToPhysicalLocked {
  if (!_surface || !_buffer) return;
- std::lock_guard<std::mutex> guard(lock);
  uint8_t *logPtr = (uint8_t *)nmb_buffer_contents(_buffer.handle);
  if (!logPtr) return;
+ const uint64_t t0 = nowUs();
+ // Drop any stale CPU-prefetched lines before reading GPU-written logical shadow.
+ if (kSurfaceFlush) sys_dcache_flush(logPtr, logSize);
+ const uint64_t t1 = nowUs();
  if (IOSurfaceLock(_surface, 0, nullptr) != 0) return;
  uint8_t *physBase = (uint8_t *)IOSurfaceGetBaseAddress(_surface);
  const size_t allocSize = IOSurfaceGetAllocSize(_surface);
@@ -323,10 +327,65 @@ static void opdRotUploadPlane(const uint8_t *physBase, size_t physBpr,
  }
  IOSurfaceUnlock(_surface, 0, nullptr);
  lastSeed = IOSurfaceGetSeed(_surface);
+ const uint64_t t2 = nowUs();
  static std::atomic<uint32_t> wbLogged{0};
  if (wbLogged.fetch_add(1) < 16)
-  NBLOG(@"native-metal: rot-shadow writeback id=%u mode=%u phys=%zux%zu log=%zux%zu bpp=%u",
-        surfaceID, (unsigned)rotMode, physW, physH, logW, logH, bpp);
+  NBLOG(@"native-metal: rot-shadow wb id=%u m=%u f=%lluus r=%lluus",
+        surfaceID, (unsigned)rotMode, (unsigned long long)(t1 - t0), (unsigned long long)(t2 - t1));
+}
+- (void)syncFromPhysical:(BOOL)force {
+ std::unique_lock<std::mutex> guard(lock);
+ cv.wait_for(guard, std::chrono::milliseconds(1500), [&]() {
+  return !pendingWriteback && inFlightWrites == 0u;
+ });
+ [self syncFromPhysicalLocked:force];
+}
+- (void)writebackToPhysical {
+ std::unique_lock<std::mutex> guard(lock);
+ cv.wait_for(guard, std::chrono::milliseconds(1500), [&]() {
+  return !pendingWriteback && inFlightWrites == 0u && inFlightReads == 0u;
+ });
+ pendingWriteback = true;
+ [self writebackToPhysicalLocked];
+ pendingWriteback = false;
+ cv.notify_all();
+}
+- (void)acquireForWrite:(BOOL)forWrite {
+ std::unique_lock<std::mutex> guard(lock);
+ const bool ok = cv.wait_for(guard, std::chrono::milliseconds(1500), [&]() {
+  if (pendingWriteback || inFlightWrites > 0u) return false;
+  if (forWrite && inFlightReads > 0u) return false;
+  if (!forWrite && inFlightReads > 0u && _surface) {
+   const uint32_t seed = IOSurfaceGetSeed(_surface);
+   if (!valid || seed != lastSeed) return false;
+  }
+  return true;
+ });
+ if (!ok) {
+  static std::atomic<uint32_t> toLogged{0};
+  if (toLogged.fetch_add(1) < 8)
+   NBLOG(@"native-metal: rot-shadow wait timeout id=%u rd=%u wr=%u pw=%u",
+         surfaceID, inFlightReads, inFlightWrites, (unsigned)pendingWriteback);
+ }
+ [self syncFromPhysicalLocked:NO];
+ if (forWrite) ++inFlightWrites;
+ else ++inFlightReads;
+}
+- (void)releaseForWrite:(BOOL)forWrite commitOk:(BOOL)commitOk {
+ std::unique_lock<std::mutex> guard(lock);
+ if (forWrite) {
+  pendingWriteback = true;
+  if (commitOk) {
+   [self writebackToPhysicalLocked];
+  } else {
+   valid = false;
+  }
+  pendingWriteback = false;
+  if (inFlightWrites > 0u) --inFlightWrites;
+ } else {
+  if (inFlightReads > 0u) --inFlightReads;
+ }
+ cv.notify_all();
 }
 @end
 
@@ -425,6 +484,10 @@ def patch_text(src: str) -> str:
         "@interface OpdRotShadow : NSObject {\n"
         "@public\n"
         " std::mutex lock;\n"
+        " std::condition_variable cv;\n"
+        " uint32_t inFlightReads;\n"
+        " uint32_t inFlightWrites;\n"
+        " bool pendingWriteback;\n"
         " uint32_t surfaceID;\n"
         " uint32_t bpp;\n"
         " uint8_t rotMode;\n"
@@ -437,6 +500,8 @@ def patch_text(src: str) -> str:
         "@property(nonatomic) IOSurfaceRef surface;\n"
         "- (void)syncFromPhysical:(BOOL)force;\n"
         "- (void)writebackToPhysical;\n"
+        "- (void)acquireForWrite:(BOOL)forWrite;\n"
+        "- (void)releaseForWrite:(BOOL)forWrite commitOk:(BOOL)commitOk;\n"
         "@end\n"
         "@interface NBTexture : NBObject",
         "nbtexture_fwd_shadow",
@@ -468,18 +533,23 @@ def patch_text(src: str) -> str:
         "nbtexture_view_propagate",
     )
 
-    # 5. Keep replaceRegion/getBytes coherent on rotShadow textures
+    # 5. Keep replaceRegion/getBytes coherent on rotShadow textures (serialized with in-flight GPU work)
     src = replace_once(
         src,
         " if(!nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length)) {\n"
         "  NBLOG(@\"native-metal: replaceRegion refused: %@\",lastError());\n"
         " } else if(_surface) {",
-        " if(_rotShadow)[(OpdRotShadow *)_rotShadow syncFromPhysical:NO];\n"
+        " if(_rotShadow) {\n"
+        "  OpdRotShadow *rs=(OpdRotShadow *)_rotShadow;\n"
+        "  [rs acquireForWrite:YES];\n"
+        "  const bool ok=nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length);\n"
+        "  if(!ok)NBLOG(@\"native-metal: replaceRegion refused: %@\",lastError());\n"
+        "  [rs releaseForWrite:YES commitOk:ok];\n"
+        "  if(ok)_hasSurfaceSeed=NO;\n"
+        "  return;\n"
+        " }\n"
         " if(!nmb_texture_replace(_handle,region,level,slice,bytes,row,image,length)) {\n"
         "  NBLOG(@\"native-metal: replaceRegion refused: %@\",lastError());\n"
-        " } else if(_rotShadow) {\n"
-        "  [(OpdRotShadow *)_rotShadow writebackToPhysical];\n"
-        "  _hasSurfaceSeed=NO;\n"
         " } else if(_surface) {",
         "nbtexture_replace_region",
     )
@@ -489,7 +559,16 @@ def patch_text(src: str) -> str:
         "- (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {\n"
         " const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};",
         "- (void)getBytes:(void *)bytes bytesPerRow:(NSUInteger)row bytesPerImage:(NSUInteger)image fromRegion:(MTLRegion)r mipmapLevel:(NSUInteger)level slice:(NSUInteger)slice {\n"
-        " if(_rotShadow)[(OpdRotShadow *)_rotShadow syncFromPhysical:NO];\n"
+        " if(_rotShadow) {\n"
+        "  OpdRotShadow *rs=(OpdRotShadow *)_rotShadow;\n"
+        "  [rs acquireForWrite:NO];\n"
+        "  if(kSurfaceFlush){uint8_t *lp=(uint8_t *)nmb_buffer_contents(rs.buffer.handle);if(lp)sys_dcache_flush(lp,rs->logSize);}\n"
+        "  const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};\n"
+        "  const uint64_t length=(r.size.depth>1?image*(r.size.depth-1):0)+row*r.size.height;\n"
+        "  if(!nmb_texture_get_bytes(_handle,bytes,row,image,length,region,level,slice))NBLOG(@\"native-metal: getBytes refused: %@\",lastError());\n"
+        "  [rs releaseForWrite:NO commitOk:YES];\n"
+        "  return;\n"
+        " }\n"
         " const uint64_t region[6]={r.origin.x,r.origin.y,r.origin.z,r.size.width,r.size.height,r.size.depth};",
         "nbtexture_get_bytes",
     )
@@ -518,12 +597,13 @@ def patch_text(src: str) -> str:
         "texture_on_buffer_zero_rot",
     )
 
-    # 7. Track rotShadow reads/writes on NBCommandBuffer
+    # 7. Track rotShadow reads/writes and held reservations on NBCommandBuffer
     src = replace_once(
         src,
         "@property(nonatomic,strong) NSMutableSet *surfaces;",
         "@property(nonatomic,strong) NSMutableSet *surfaces;\n"
-        "@property(nonatomic,strong) NSMutableSet *rotShadowReads,*rotShadowWrites;",
+        "@property(nonatomic,strong) NSMutableSet *rotShadowReads,*rotShadowWrites;\n"
+        "@property(nonatomic,strong) NSMutableArray *rotShadowHeldReads,*rotShadowHeldWrites;",
         "cb_rot_sets",
     )
 
@@ -549,22 +629,44 @@ def patch_text(src: str) -> str:
         "cb_own_rot_track",
     )
 
-    # 8. In submit: sync rotated IOSurfaces -> shadow before GPU runs
+    # 8. In submit: acquire exclusive/shared reservations in canonical pointer order (prevents GPU write vs CPU writeback tearing/ghosting)
     src = replace_once(
         src,
         "  const uint64_t flushed=flushSurfaces(_surfaces);",
-        "  NSSet *rotReads=nil;{std::lock_guard<std::mutex> lock(_surfaceUseLock);rotReads=[_rotShadowReads copy];}\n"
-        "  for(OpdRotShadow *rs in rotReads)[rs syncFromPhysical:NO];\n"
+        "  {\n"
+        "   NSSet *rReads=nil,*rWrites=nil;\n"
+        "   {std::lock_guard<std::mutex> lock(_surfaceUseLock);rReads=[_rotShadowReads copy];rWrites=[_rotShadowWrites copy];}\n"
+        "   if(rReads.count || rWrites.count) {\n"
+        "    std::vector<std::pair<uintptr_t,std::pair<OpdRotShadow *,BOOL>>> ordered;\n"
+        "    for(OpdRotShadow *rs in rWrites)ordered.emplace_back((uintptr_t)(__bridge void *)rs,std::make_pair(rs,YES));\n"
+        "    for(OpdRotShadow *rs in rReads)if(![rWrites containsObject:rs])ordered.emplace_back((uintptr_t)(__bridge void *)rs,std::make_pair(rs,NO));\n"
+        "    std::sort(ordered.begin(),ordered.end(),[](const auto &a,const auto &b){return a.first<b.first;});\n"
+        "    NSMutableArray *heldR=nil,*heldW=nil;\n"
+        "    for(const auto &it:ordered) {\n"
+        "     OpdRotShadow *rs=it.second.first;const BOOL fw=it.second.second;\n"
+        "     [rs acquireForWrite:fw];\n"
+        "     if(fw){if(!heldW)heldW=[NSMutableArray array];[heldW addObject:rs];}\n"
+        "     else{if(!heldR)heldR=[NSMutableArray array];[heldR addObject:rs];}\n"
+        "    }\n"
+        "    std::lock_guard<std::mutex> lock(_surfaceUseLock);\n"
+        "    _rotShadowHeldWrites=heldW;_rotShadowHeldReads=heldR;\n"
+        "   }\n"
+        "  }\n"
         "  const uint64_t flushed=flushSurfaces(_surfaces);",
         "cb_submit_rot_sync",
     )
 
-    # 9. In finish: writeback rotated shadows -> physical IOSurface BEFORE completedHandlers / drawable present
+    # 9. In finish: writeback held rotated shadows -> physical IOSurface & release reservations BEFORE completedHandlers / drawable present
     src = replace_once(
         src,
         " const uint64_t flushed=flushSurfaces(_surfaces);\n frontStage(traceNumber,self.commitIndex,9,flushed,(uint32_t)_surfaces.count);",
-        " NSSet *rotWrites=nil;{std::lock_guard<std::mutex> lock(_surfaceUseLock);rotWrites=[_rotShadowWrites copy];}\n"
-        " if(!self.failedLocally && self.status==MTLCommandBufferStatusCompleted)for(OpdRotShadow *rs in rotWrites)[rs writebackToPhysical];\n"
+        " {\n"
+        "  NSArray *heldW=nil,*heldR=nil;\n"
+        "  {std::lock_guard<std::mutex> lock(_surfaceUseLock);heldW=_rotShadowHeldWrites;heldR=_rotShadowHeldReads;_rotShadowHeldWrites=nil;_rotShadowHeldReads=nil;}\n"
+        "  const BOOL ok=!self.failedLocally && self.status==MTLCommandBufferStatusCompleted;\n"
+        "  for(OpdRotShadow *rs in heldW)[rs releaseForWrite:YES commitOk:ok];\n"
+        "  for(OpdRotShadow *rs in heldR)[rs releaseForWrite:NO commitOk:ok];\n"
+        " }\n"
         " const uint64_t flushed=flushSurfaces(_surfaces);\n frontStage(traceNumber,self.commitIndex,9,flushed,(uint32_t)_surfaces.count);",
         "cb_finish_rot_writeback",
     )
